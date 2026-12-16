@@ -186,8 +186,12 @@ function runClaude(prompt, model, opts) {
       }
     }
 
+    // Decode as UTF-8 across chunks: d.toString() per chunk garbled any
+    // multi-byte character (accents, curly quotes, CJK) split between reads.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (d) => {
-      const chunk = d.toString();
+      const chunk = d;
       stdoutBuf += chunk;
       if (!tools) return;
       let idx;
@@ -198,7 +202,7 @@ function runClaude(prompt, model, opts) {
       }
     });
 
-    child.stderr.on('data', (d) => (stderr += d.toString()));
+    child.stderr.on('data', (d) => (stderr += d));
 
     child.on('error', (err) => {
       clearTimeout(timer);

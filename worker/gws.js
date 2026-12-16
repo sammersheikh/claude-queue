@@ -11,14 +11,18 @@ const GWS_BIN = process.env.GWS_BIN || 'gws';
 function runGws(args, { timeoutMs = 10000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(GWS_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    // Decode as UTF-8 across chunks so a multi-byte character split between
+    // two reads is not turned into replacement characters.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       reject(new Error(`gws ${args.join(' ')} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
-    child.stdout.on('data', (d) => (stdout += d.toString()));
-    child.stderr.on('data', (d) => (stderr += d.toString()));
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
     child.on('error', (err) => {
       clearTimeout(timer);
       reject(err);
