@@ -1,4 +1,6 @@
 'use strict';
+const { TOOLSET_NAME_RE } = require('./toolsets');
+const { TOOLSET_SYSTEM_PROMPT } = require('./guard');
 // Builds the `claude` CLI argument list for one queue row. Pure, so it is
 // node-tested (claudeArgs.test.js).
 //
@@ -20,9 +22,37 @@
 //            row instead of retrying on the local model.
 // expiresAt - `{"expiresAt": "<ISO time>"}`: a row still pending after this is
 //            failed instead of run.
+// toolset  - `{"toolset": "<name>"}`: run as a read-only agent whose only tools
+//            are the MCP tools of that host-registered toolset (toolsets.js).
+//            opts.toolset here is the loaded host entry, never row text.
+// Argument list for a toolset row. No built-in tools, no other MCP servers, no
+// user settings, and no bypassPermissions: only the listed MCP tools are
+// pre-approved. `--` keeps the prompt from being read as one more tool name.
+function buildToolsetArgs(prompt, model, toolset) {
+  const args = ['-p'];
+  if (model) args.push('--model', model);
+  args.push('--setting-sources', '');
+  args.push('--system-prompt', toolset.systemPrompt || TOOLSET_SYSTEM_PROMPT);
+  args.push('--tools', '');
+  args.push('--strict-mcp-config');
+  args.push('--mcp-config', JSON.stringify({
+    mcpServers: { [toolset.name]: { type: 'stdio', command: toolset.command, args: toolset.args } },
+  }));
+  args.push('--allowed-tools', ...toolset.allow.map((tool) => `mcp__${toolset.name}__${tool}`));
+  args.push('--output-format', 'stream-json', '--verbose', '--include-partial-messages');
+  args.push('--no-session-persistence');
+  if (toolset.effort) args.push('--effort', toolset.effort);
+  args.push('--', prompt);
+  return args;
+}
+
 function buildClaudeArgs(prompt, model, opts) {
   opts = opts || {};
   const tools = opts.tools || '';
+  if (opts.toolset) {
+    if (tools) throw new Error('a row cannot have both a tools column and a toolset');
+    return buildToolsetArgs(prompt, model, opts.toolset);
+  }
   const args = ['-p'];
   if (model) args.push('--model', model);
   if (opts.isolated) args.push('--setting-sources', '');
@@ -41,8 +71,10 @@ function buildClaudeArgs(prompt, model, opts) {
 }
 
 // The row's context column is optional free-form JSON. Anything unparseable
-// means "no flags". Flags count only when literally true; noLocalFallback and
-// expiresAt appear in the result only when set.
+// means "no flags". Flags count only when literally true; noLocalFallback,
+// expiresAt, toolset and badToolset appear in the result only when set. A
+// toolset value that is not a valid name sets badToolset, so the row errors
+// instead of quietly running without its tools.
 function rowFlags(contextCell) {
   const flags = { noTools: false, isolated: false };
   if (!contextCell) return flags;
@@ -53,6 +85,10 @@ function rowFlags(contextCell) {
     flags.isolated = ctx.isolated === true;
     if (ctx.noLocalFallback === true) flags.noLocalFallback = true;
     if (typeof ctx.expiresAt === 'string') flags.expiresAt = ctx.expiresAt;
+    if (ctx.toolset !== undefined && ctx.toolset !== null && ctx.toolset !== '') {
+      if (typeof ctx.toolset === 'string' && TOOLSET_NAME_RE.test(ctx.toolset)) flags.toolset = ctx.toolset;
+      else flags.badToolset = true;
+    }
   } catch (_) {
     // Not JSON: no flags.
   }

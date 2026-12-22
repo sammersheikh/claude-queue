@@ -18,6 +18,13 @@ const ISOLATED_SYSTEM_PROMPT =
   'system, date) describes the server running you, not the person who wrote the request. ' +
   'Never use or mention it.';
 
+// Used when a toolset has no systemPrompt of its own.
+const TOOLSET_SYSTEM_PROMPT =
+  'You answer questions using only the tools you were given. Say when the tools do not have the ' +
+  'answer instead of guessing. Context about the host machine or account (email address, ' +
+  'username, file paths, operating system) describes the server running you, not the person ' +
+  'asking. Never use or mention it.';
+
 const ISOLATED_DIR_NAME = 'claude-queue-isolated';
 
 // Neutral on purpose: os.tmpdir() on macOS is a per-user path.
@@ -98,4 +105,4 @@ function scrub(text, identity) {
   return out;
 }
 
-module.exports = { ISOLATED_SYSTEM_PROMPT, isolatedDir, loadHostIdentity, findLeak, scrub };
+module.exports = { ISOLATED_SYSTEM_PROMPT, TOOLSET_SYSTEM_PROMPT, isolatedDir, loadHostIdentity, findLeak, scrub };

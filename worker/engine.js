@@ -8,6 +8,7 @@ const { parseEvent } = require('./streamParser');
 const { claudeExitMessage, combinedFailure } = require('./engineErrors');
 const { buildClaudeArgs } = require('./claudeArgs');
 const { ISOLATED_SYSTEM_PROMPT, isolatedDir } = require('./guard');
+const { runToolset } = require('./toolsetRun');
 
 function noToolsDir() {
   const dir = path.join(os.tmpdir(), 'claude-queue-notools');
@@ -117,7 +118,9 @@ function createEngine({
   timeoutMs = 300000,
   fallbackFromClaude = true,
   fallbackToClaude = true,
-  claude = (prompt, model, opts) => runClaude(prompt, model, opts, { timeoutMs }),
+  claude = (prompt, model, opts) => (opts.toolset
+    ? runToolset(prompt, model, opts)
+    : runClaude(prompt, model, opts, { timeoutMs })),
 }) {
   // The local server handles one prompt at a time, whatever the concurrency.
   let localQueue = Promise.resolve();
@@ -142,6 +145,16 @@ function createEngine({
   async function run(prompt, model, opts) {
     const wantedLocal = localModel.isLocalModel(model);
     const tools = opts.tools || '';
+
+    // Toolset rows are claude only, with no fallback: an answer made without
+    // the tools would be a guess.
+    if (opts.toolset) {
+      if (tools) throw new Error('a row cannot have both a tools column and a toolset');
+      if (wantedLocal) {
+        throw new Error(`model "${model}" routes to the local server, which cannot use a toolset`);
+      }
+      return { response: await claude(prompt, model, opts), engine: 'claude' };
+    }
 
     // Tool-use rows stay on claude: the local server has no tool loop here, and
     // silently dropping an allowlist would be worse than not running the row.

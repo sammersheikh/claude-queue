@@ -110,8 +110,19 @@ All opt-in; only a literal `true` counts.
 | `isolated` | No setting sources, a replacement system prompt, a neutral working folder, and the answer is checked for host details |
 | `noLocalFallback` | A claude failure errors the row instead of going to the local model |
 | `expiresAt` | ISO time; a row still pending after it is errored without running |
+| `toolset` | Name (`a-z 0-9 -`, up to 40) of a host-registered toolset. Not a literal `true` flag, see below |
 
 **Isolated rows.** The CLI still puts the signed-in account's email, the working folder and the OS into the model's context, and there is no supported switch that removes the email while keeping a subscription login. The system prompt tells the model never to use them, and before writing, the worker looks for the account email, OS username, home folder and claude config folder in the answer. A match that was not already in the prompt is retried once (tool-use rows are not re-run), then the row errors with `blocked: response contained host details`. This is a literal text match: it does not catch a detail the model rewrites or encodes.
+
+## Toolsets
+
+A row that needs live data names a toolset in its context (`{"toolset": "my-app"}`). Everything else comes from `worker/toolsets.json` on the worker machine (gitignored; copy `toolsets.example.json`, or point `TOOLSETS_FILE` elsewhere): the MCP server to start (`command`, `args`), the tools it may call (`allow`), and optionally `systemPrompt`, `effort` and `timeoutSec` (default 120). The file is read for every job, so edits need no restart.
+
+Such a row runs `claude -p` with no built-in tools (`--tools ""`), no other MCP servers, no setting sources and no `bypassPermissions`, from the neutral folder, with the isolated output guard. The worker also reads the session's start event and errors the row if any tool outside the toolset is offered or the server did not start. An unknown toolset, an invalid name or a `tools` value on the same row errors the row. There is no local model fallback.
+
+While it runs, column K holds `{"v":1,"steps":[{"tool","label"}],"text":"..."}` (the partial answer of the current message), written at once and then at most every 1.5 s. Keep the toolset's tools read-only: these rows are handed back and re-run like plain rows.
+
+A worker without this feature ignores `toolset`, so callers that send it should also send `noTools: true` (column J empty).
 
 ## Tool-using prompts (v2)
 

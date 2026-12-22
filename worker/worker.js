@@ -7,6 +7,7 @@ const localModel = require('./localModel');
 const { createEngine } = require('./engine');
 const { rowFlags } = require('./claudeArgs');
 const guard = require('./guard');
+const toolsets = require('./toolsets');
 const lock = require('./lock');
 const { runArchive } = require('./archive');
 
@@ -75,6 +76,8 @@ function createWorker({
   shutdownGraceMs = 20000,
   writeRetryMs = [1000, 3000],
   progressIntervalMs = 4000,
+  streamIntervalMs = 1500,
+  loadToolset = (name) => toolsets.loadToolset(name),
   autoArchive = false,
   archiveEveryMs = 24 * 3600000,
 }) {
@@ -219,14 +222,74 @@ function createWorker({
     };
   }
 
+  // Streams a toolset row's snapshot ({ v, steps, text }) to column K as JSON:
+  // the first at once, then at most one write per streamIntervalMs, always the
+  // latest. finalize() drops what is still waiting and returns at once, so the
+  // answer is never held back for progress. A late write only touches K.
+  function streamWriter(job) {
+    let next = null;
+    let timer = null;
+    let writing = false;
+    let closed = false;
+    let lastAt = -Infinity;
+    const clean = (text) => guard.scrub(text, identity);
+
+    function schedule() {
+      if (closed || writing || timer || !next) return;
+      const wait = lastAt + streamIntervalMs - Date.now();
+      if (wait <= 0) void send();
+      else timer = setTimeout(send, wait);
+    }
+
+    async function send() {
+      timer = null;
+      if (closed || job.abandoned || !next) return;
+      const value = JSON.stringify({
+        v: next.v,
+        steps: next.steps.map((s) => ({ tool: s.tool, label: clean(s.label) })),
+        text: clean(next.text),
+      });
+      next = null;
+      writing = true;
+      lastAt = Date.now();
+      try {
+        const fresh = job.verifiedAt && Date.now() - job.verifiedAt < 10000;
+        const row = fresh ? job.rowNumber : await locate(job);
+        if (row && !closed) await write([[`K${row}`, value]]);
+      } catch (err) {
+        say(`progress write failed id=${job.id}: ${err.message || err}`);
+      }
+      writing = false;
+      schedule();
+    }
+
+    return {
+      write(snapshot) {
+        next = snapshot;
+        schedule();
+      },
+      finalize() {
+        closed = true;
+        clearTimeout(timer);
+      },
+    };
+  }
+
   // Run the engine; for isolated rows, check the answer before it is used.
   async function execute(job) {
-    const progress = job.tools ? progressWriter(job) : null;
+    let toolset;
+    if (job.badToolset) throw new Error('invalid toolset name');
+    if (job.toolset) {
+      if (job.tools) throw new Error('a row cannot have both a tools column and a toolset');
+      toolset = loadToolset(job.toolset);
+    }
+    const progress = toolset ? streamWriter(job) : job.tools ? progressWriter(job) : null;
     const attempt = () => engine.run(job.prompt, job.model, {
       tools: job.tools,
       noTools: job.noTools,
       isolated: job.isolated,
       noLocalFallback: job.noLocalFallback,
+      toolset,
       onProgress: progress ? progress.write : undefined,
       children: job.children,
       aborted: (err) => job.abandoned || (stopping && !!(err && err.interrupted)),
@@ -316,6 +379,17 @@ function createWorker({
       writing: false,
     };
 
+    // Toolset rows always get the isolated output guard. The claim read has
+    // just confirmed the row, so the first progress write need not look again.
+    if (flags.toolset || flags.badToolset) {
+      Object.assign(job, {
+        toolset: flags.toolset || '',
+        badToolset: !!flags.badToolset,
+        isolated: true,
+        verifiedAt: Date.now(),
+      });
+    }
+
     if (isClosed(row)) {
       await writeJob(job, [['C', closedStatus(row)]]);
       say(`row ${rowNumber} was already ${closedStatus(row)} (id=${job.id}), not running it`);
@@ -339,7 +413,7 @@ function createWorker({
     }
 
     say(`claimed row ${rowNumber} (id=${job.id}, tools=${job.tools ? 'yes' : job.noTools ? 'disabled' : 'no'}` +
-        `${job.isolated ? ', isolated' : ''})`);
+        `${job.isolated ? ', isolated' : ''}${job.toolset ? `, toolset=${job.toolset}` : ''})`);
     jobs.add(job);
     job.promise = runJob(job).finally(() => jobs.delete(job));
   }
