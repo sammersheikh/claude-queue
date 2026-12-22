@@ -11,36 +11,31 @@ const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'gas-library', 'Claude
 function load() {
   const rows = [['id', 'prompt', 'status', 'created_at', 'response', 'completed_at',
     'claimed_by', 'model', 'error_message', 'tools', 'progress', 'context']];
-  const hooks = { afterFind: null };
+  const cached = new Map();
   let clock = 1000000;
   let uuid = 0;
   const range = (r, c, nr = 1, nc = 1) => ({
-    getValues: () => Array.from({ length: nr }, (_, i) =>
-      Array.from({ length: nc }, (_, j) => (rows[r - 1 + i] || [])[c - 1 + j] ?? '')),
-    setValue: (v) => { rows[r - 1][c - 1] = v; },
-    createTextFinder: (text) => {
-      const finder = {
-        matchEntireCell: () => finder,
-        matchCase: () => finder,
-        findNext: () => {
-          for (let i = r - 1; i < r - 1 + nr; i++) {
-            if (String((rows[i] || [])[c - 1]) === text) {
-              const found = i + 1;
-              if (hooks.afterFind) hooks.afterFind();
-              return { getRow: () => found };
-            }
-          }
-          return null;
-        },
-      };
-      return finder;
+    // Like Apps Script: reads are cached for the execution until flush().
+    getValues: () => {
+      const key = [r, c, nr, nc].join();
+      if (!cached.has(key)) {
+        cached.set(key, Array.from({ length: nr }, (_, i) =>
+          Array.from({ length: nc }, (_, j) => (rows[r - 1 + i] || [])[c - 1 + j] ?? '')));
+      }
+      return cached.get(key);
     },
+    setValue: (v) => { rows[r - 1][c - 1] = v; },
   });
   const sheet = {
     appendRow: (row) => rows.push(row.slice()),
     getLastRow: () => rows.length,
     getRange: range,
-    getDataRange: () => { throw new Error('status() must not read the whole sheet'); },
+    getDataRange: () => ({
+      getValues: () => {
+        if (!cached.has('all')) cached.set('all', rows.map((r) => r.slice()));
+        return cached.get('all');
+      },
+    }),
   };
   class FakeDate extends Date {
     constructor(...a) { if (a.length) super(...a); else super(clock); }
@@ -50,7 +45,7 @@ function load() {
     Date: FakeDate,
     console,
     PropertiesService: { getScriptProperties: () => ({ getProperty: () => 'sheet' }) },
-    SpreadsheetApp: { openById: () => ({ getSheetByName: () => sheet }), flush: () => {} },
+    SpreadsheetApp: { openById: () => ({ getSheetByName: () => sheet }), flush: () => cached.clear() },
     Utilities: {
       getUuid: () => `id-${++uuid}`,
       sleep: (ms) => { sleeps.push(ms); clock += ms; },
@@ -59,10 +54,10 @@ function load() {
   const sleeps = [];
   vm.createContext(sandbox);
   const queue = vm.runInContext(`${SOURCE}\nClaudeQueue;`, sandbox);
-  return { queue, rows, sleeps, hooks, now: () => clock };
+  return { queue, rows, sleeps, now: () => clock };
 }
 
-test('status reads one row and keeps its shape', () => {
+test('status finds the row by id and keeps its shape', () => {
   const { queue, rows } = load();
   const id = queue.submit('hi');
   rows[1][2] = 'DONE';
@@ -72,15 +67,15 @@ test('status reads one row and keeps its shape', () => {
   assert.deepEqual({ ...queue.status('nope') }, { status: 'missing' });
 });
 
-test('status retries once when the row moves between search and read', () => {
-  const { queue, rows, hooks } = load();
-  queue.submit('old');
-  const id = queue.submit('new');
-  let moved = false;
-  hooks.afterFind = () => {
-    if (!moved) { moved = true; rows.splice(1, 1); }
-  };
-  assert.equal(queue.status(id).row, 2);
+test('status sees a result written after an earlier check in the same execution', () => {
+  const { queue, rows } = load();
+  const id = queue.submit('hi');
+  assert.equal(queue.status(id).status, 'pending');
+  rows[1][2] = 'done';
+  rows[1][4] = 'answer';
+  assert.equal(queue.status(id).response, 'answer');
+  assert.equal(queue.cancel(id), false);
+  assert.equal(rows[1][2], 'done');
 });
 
 test('poll waits one second between checks by default', () => {

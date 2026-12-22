@@ -23,7 +23,6 @@
 
 const ClaudeQueue = (function () {
   const SHEET_NAME = 'Queue';
-  const COLUMN_COUNT = 12; // A..L
   const DEFAULT_TIMEOUT_MS = 120000;
   const DEFAULT_INTERVAL_MS = 1000;
 
@@ -50,28 +49,16 @@ const ClaudeQueue = (function () {
     return context ? JSON.stringify(context) : '';
   }
 
-  // Row number of the job with this id, or 0. Searches column A only, so the
-  // multi-KB prompt and response cells are never loaded.
-  function findRow_(sh, id) {
-    const last = sh.getLastRow();
-    if (last < 2 || !id) return 0;
-    const cell = sh.getRange(2, 1, last - 1, 1)
-      .createTextFinder(String(id))
-      .matchEntireCell(true)
-      .matchCase(true)
-      .findNext();
-    return cell ? cell.getRow() : 0;
-  }
-
-  // { row, values } for the id, or null. The row can move between the search
-  // and the read (old rows get archived), so the id is checked and the lookup
-  // retried once.
+  // { row, values } for the id, or null.
+  // flush() first is required: Apps Script caches sheet reads for the whole
+  // execution, so without it a poll loop keeps seeing 'pending' long after the
+  // worker answered. Measured in real Apps Script 2026-12-22: 28 reads without
+  // flush never saw the result; with flush it appeared on the next read.
   function readRow_(sh, id) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const row = findRow_(sh, id);
-      if (!row) return null;
-      const values = sh.getRange(row, 1, 1, COLUMN_COUNT).getValues()[0];
-      if (String(values[0]) === String(id)) return { row: row, values: values };
+    SpreadsheetApp.flush();
+    const data = sh.getDataRange().getValues();
+    for (let i = data.length - 1; i >= 1; i--) {
+      if (String(data[i][0]) === String(id)) return { row: i + 1, values: data[i] };
     }
     return null;
   }

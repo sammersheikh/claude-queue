@@ -91,7 +91,7 @@ const id = ClaudeQueue.submit(prompt);
 
 ### Waiting, giving up and expiry
 
-`status(id)` reads one row. `poll` checks every second. A job that times out stays queued unless you say otherwise:
+`status(id)` calls `SpreadsheetApp.flush()` before reading, because Apps Script caches reads within one run. Never remove it. `poll` checks every second. A job that times out stays queued unless you say otherwise:
 
 ```javascript
 // The answer is useless after 60s: expire the row and cancel it on timeout.
