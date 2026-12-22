@@ -8,6 +8,9 @@
 // done or error, created more than 30 days ago. Rows are copied, read back and
 // compared before anything is deleted, and a re-run after a crash skips what is
 // already in the Archive tab.
+//
+// WARNING: shrinking the sheet breaks clients whose ClaudeQueue copy does not
+// flush() before reading (see README). Update them all first.
 
 if (require.main === module) require('dotenv').config();
 const gws = require('./gws');
