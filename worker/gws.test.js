@@ -18,6 +18,10 @@ fs.writeFileSync(
     "    'setTimeout(() => require(\"fs\").writeFileSync(process.argv[1], \"x\"), 700)', process.argv[3]]);\n" +
     '  process.exit(0);\n' +
     '}\n' +
+    "if (process.argv[2] === 'cwd') {\n" +
+    '  process.stdout.write(JSON.stringify({ cwd: process.cwd() }));\n' +
+    '  return;\n' +
+    '}\n' +
     "if (process.argv[2] === 'bad') {\n" +
     "  process.stdout.write(JSON.stringify({ error: { code: 400, message: 'no' } }));\n" +
     "  process.stderr.write('error[api]: no');\n" +
@@ -46,4 +50,20 @@ test('an API failure carries its status code', async () => {
 test('keeps a multi-byte character split across chunks intact', async () => {
   const out = await runGws([]);
   assert.equal(out.v, 'café');
+});
+
+test('runs in the folder it is given', async () => {
+  assert.equal((await runGws(['cwd'], { cwd: dir })).cwd, fs.realpathSync(dir));
+});
+
+test('a caller holding the children set can kill the whole group', async () => {
+  const marker = path.join(dir, 'landed-after-kill');
+  const children = new Set();
+  const running = runGws(['slow', marker], { children });
+  await new Promise((r) => setTimeout(r, 200));
+  for (const child of children) child.kill('SIGKILL');
+  await assert.rejects(running);
+  assert.equal(children.size, 0);
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(fs.existsSync(marker), false);
 });

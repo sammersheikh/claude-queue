@@ -26,7 +26,8 @@ Not for: interactive chat, streaming UIs, or high-QPS production traffic.
 | `worker/engine.js` | Runs a prompt on `claude -p` or the local model |
 | `worker/guard.js` | Extra checks for isolated rows |
 | `worker/archive.js` | Moves old finished rows to the `Archive` tab |
-| `worker/gws.js` | Thin wrapper around the `gws` CLI for Sheets calls |
+| `worker/image.js` | Fetches the picture for a picture row |
+| `worker/gws.js` | Thin wrapper around the `gws` CLI for Sheets and Drive calls |
 | `gas-library/ClaudeQueue.gs` | Drop-in Apps Script helper: `submit` / `status` / `poll` / `ask` / `cancel` |
 
 ## Sheet schema
@@ -102,7 +103,7 @@ ClaudeQueue.cancel(id); // only a still-pending row
 
 ## Row flags (column L)
 
-All opt-in; only a literal `true` counts.
+All opt-in. The switches count only as a literal `true`.
 
 | Key | Effect |
 |-----|--------|
@@ -110,6 +111,16 @@ All opt-in; only a literal `true` counts.
 | `isolated` | No setting sources, a replacement system prompt, a neutral working folder, and the answer is checked for host details |
 | `noLocalFallback` | A claude failure errors the row instead of going to the local model |
 | `expiresAt` | ISO time; a row still pending after it is errored without running |
+| `imageFileId` | Drive file id of a picture the prompt is about (see Picture rows) |
+
+**Picture rows.** The client uploads the picture to Drive as a file whose name starts with `claude-queue-image-`, readable by the worker's `gws` account, and puts its file id in `imageFileId`. The worker accepts only jpeg, png, webp or gif of at most 5 MB, downloads it to a private temp file that is removed right after reading, and sends it to `claude -p` on stdin with the prompt:
+
+```text
+claude -p --tools "" --strict-mcp-config --input-format stream-json \
+  --output-format stream-json --verbose
+```
+
+(plus `--model`, and the isolated flags when set). No tools are ever enabled, so a row with both `tools` and `imageFileId` errors. There is no local fallback, and a local model name errors, because that model cannot see. A row never runs without its picture: a missing file, a wrong name, type, content or size errors it, with a message that carries no path or id. The worker does not delete the Drive file: the client owns it and should trash it once the row is finished or given up on. Update the worker before sending picture rows: an older one ignores the key and answers from the prompt alone.
 
 **Isolated rows.** The CLI still puts the signed-in account's email, the working folder and the OS into the model's context, and there is no supported switch that removes the email while keeping a subscription login. The system prompt tells the model never to use them, and before writing, the worker looks for the account email, OS username, home folder and claude config folder in the answer. A match that was not already in the prompt is retried once (tool-use rows are not re-run), then the row errors with `blocked: response contained host details`. This is a literal text match: it does not catch a detail the model rewrites or encodes.
 

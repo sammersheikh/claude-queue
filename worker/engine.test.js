@@ -104,3 +104,67 @@ test('gws error text leaves out the request body', () => {
   assert.equal(describeCall(['values', 'update', '--params', '{}', '--json', '{"secret":1}']),
     'values update --params {}');
 });
+
+const PIC = { mediaType: 'image/png', data: 'QUJD' };
+
+// A claude that reads stdin and prints the given stream-json lines.
+function streamed(events, opts, code = 0) {
+  let seen;
+  let input = '';
+  const spawnFn = (cmd, args, spawnOpts) => {
+    seen = { args, spawnOpts };
+    const child = new EventEmitter();
+    child.stdout = Object.assign(new EventEmitter(), { setEncoding() {} });
+    child.stderr = Object.assign(new EventEmitter(), { setEncoding() {} });
+    child.stdin = Object.assign(new EventEmitter(), { end: (text) => { input += text; } });
+    child.kill = () => {};
+    setImmediate(() => {
+      for (const e of events) child.stdout.emit('data', `${JSON.stringify(e)}\n`);
+      child.emit('close', code, null);
+    });
+    return child;
+  };
+  const out = runClaude('read it', 'sonnet', opts, { timeoutMs: 1000, spawnFn });
+  return out.then((text) => ({ ...seen, input, text }), (error) => ({ ...seen, input, error }));
+}
+
+const answer = (result, extra) => ({ type: 'result', subtype: 'success', result, ...extra });
+
+test('an image run sends the picture on stdin and returns the result event', async () => {
+  const { args, spawnOpts, input, text } = await streamed(
+    [{ type: 'system' }, answer('12345\n')], { image: PIC, noTools: true });
+  assert.equal(text, '12345');
+  assert.ok(!args.includes('read it'));
+  assert.equal(args[args.indexOf('--tools') + 1], '');
+  assert.equal(spawnOpts.stdio[0], 'pipe');
+  assert.match(spawnOpts.cwd, /claude-queue-notools$/);
+  assert.equal(JSON.parse(input).message.content[0].source.data, 'QUJD');
+  assert.equal(JSON.parse(input).message.content[1].text, 'read it');
+});
+
+test('an isolated image run keeps the neutral folder and system prompt', async () => {
+  const { args, spawnOpts } = await streamed([answer('x')], { image: PIC, isolated: true });
+  assert.equal(args[args.indexOf('--system-prompt') + 1], ISOLATED_SYSTEM_PROMPT);
+  assert.match(spawnOpts.cwd, /claude-queue-isolated$/);
+});
+
+test('a failed image run reports what claude said', async () => {
+  const { error } = await streamed([answer('usage limit reached', { is_error: true })], { image: PIC }, 1);
+  assert.equal(error.message, 'claude exited with code 1: usage limit reached');
+});
+
+test('an image row never falls back to the local model', async () => {
+  let used = 0;
+  const engine = build(failing, async () => { used++; return 'x'; });
+  await assert.rejects(engine.run('p', 'sonnet', { image: PIC }), /^Error: usage limit$/);
+  assert.equal(used, 0);
+});
+
+test('a local model or a tools list cannot take an image', async () => {
+  let used = 0;
+  const count = async () => { used++; return 'x'; };
+  const engine = build(count, count);
+  await assert.rejects(engine.run('p', 'local', { image: PIC }), /cannot read images/);
+  await assert.rejects(engine.run('p', '', { image: PIC, tools: 'Bash' }), /both tools and an image/);
+  assert.equal(used, 0);
+});

@@ -20,9 +20,12 @@
 //            row instead of retrying on the local model.
 // expiresAt - `{"expiresAt": "<ISO time>"}`: a row still pending after this is
 //            failed instead of run.
+// image    - the row named a picture (`{"imageFileId": "..."}`). The picture and
+//            the prompt go to claude on stdin (imageInput), and no tool or MCP
+//            server is ever enabled.
 function buildClaudeArgs(prompt, model, opts) {
   opts = opts || {};
-  const tools = opts.tools || '';
+  const tools = opts.image ? '' : opts.tools || '';
   const args = ['-p'];
   if (model) args.push('--model', model);
   if (opts.isolated) args.push('--setting-sources', '');
@@ -32,17 +35,37 @@ function buildClaudeArgs(prompt, model, opts) {
     args.push('--permission-mode', 'bypassPermissions');
     args.push('--output-format', 'stream-json');
     args.push('--verbose');
-  } else if (opts.noTools) {
+  } else if (opts.noTools || opts.image) {
     args.push('--tools', '');
     args.push('--strict-mcp-config');
   }
-  args.push(prompt);
+  if (opts.image) {
+    args.push('--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose');
+  } else {
+    args.push(prompt);
+  }
   return args;
 }
 
+// The one stdin line of a picture row: a user message holding both.
+function imageInput(prompt, image) {
+  return `${JSON.stringify({
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } },
+        { type: 'text', text: prompt },
+      ],
+    },
+  })}\n`;
+}
+
 // The row's context column is optional free-form JSON. Anything unparseable
-// means "no flags". Flags count only when literally true; noLocalFallback and
-// expiresAt appear in the result only when set.
+// means "no flags". Flags count only when literally true; noLocalFallback,
+// expiresAt and imageFileId appear in the result only when set. imageFileId is
+// passed through as it is, so a bad value errors the row instead of being
+// ignored.
 function rowFlags(contextCell) {
   const flags = { noTools: false, isolated: false };
   if (!contextCell) return flags;
@@ -53,10 +76,11 @@ function rowFlags(contextCell) {
     flags.isolated = ctx.isolated === true;
     if (ctx.noLocalFallback === true) flags.noLocalFallback = true;
     if (typeof ctx.expiresAt === 'string') flags.expiresAt = ctx.expiresAt;
+    if (ctx.imageFileId !== undefined) flags.imageFileId = ctx.imageFileId;
   } catch (_) {
     // Not JSON: no flags.
   }
   return flags;
 }
 
-module.exports = { buildClaudeArgs, rowFlags };
+module.exports = { buildClaudeArgs, imageInput, rowFlags };

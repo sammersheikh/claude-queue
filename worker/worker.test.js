@@ -635,3 +635,112 @@ test('progress is written at most every four seconds', async (t) => {
   held.calls[0].done();
   await worker.idle();
 });
+
+// --- rows with a picture ---
+
+const PIC = { mediaType: 'image/png', data: 'QUJD' };
+const pictured = (id, context = {}, fields = {}) =>
+  job(id, { context: { imageFileId: `file-${id}`, ...context }, ...fields });
+
+function pictures(result = async () => PIC) {
+  const calls = [];
+  return { calls, fetchImage: (fileId, opts) => { calls.push({ fileId, opts }); return result(fileId, opts); } };
+}
+
+test('a picture row fetches its image and runs without tools', async () => {
+  const { engine, calls } = scripted('ok');
+  const pics = pictures();
+  const { sheet, worker } = setup([pictured('a'), job('plain')], engine, { fetchImage: pics.fetchImage });
+  await worker.tick();
+  await worker.idle();
+  assert.deepEqual(pics.calls.map((c) => c.fileId), ['file-a']);
+  const [a, plain] = ['prompt a', 'prompt plain'].map((p) => calls.find((c) => c.prompt === p));
+  assert.equal(a.opts.image, PIC);
+  assert.equal(a.opts.noTools, true);
+  assert.equal(plain.opts.image, undefined);
+  assert.equal(plain.opts.noTools, false);
+  assert.equal(sheet.row('a').status, 'done');
+});
+
+test('a row never runs without the picture it names', async () => {
+  const { engine, calls } = scripted('ok');
+  const pics = pictures(async () => {
+    throw Object.assign(new Error('the image could not be downloaded from Drive'),
+      { cause: new Error('gws said no') });
+  });
+  const { sheet, worker, logs } = setup([pictured('a'), pictured('t', {}, { tools: 'Bash' })], engine,
+    { fetchImage: pics.fetchImage });
+  await worker.tick();
+  await worker.idle();
+  assert.equal(calls.length, 0);
+  assert.equal(sheet.row('a').error_message, 'the image could not be downloaded from Drive');
+  assert.equal(sheet.row('t').error_message, 'a row cannot have both tools and imageFileId');
+  assert.deepEqual(pics.calls.map((c) => c.fileId), ['file-a']);
+  assert.ok(logs.some((l) => l.includes('gws said no')), 'the cause reaches the log');
+});
+
+test('a bad imageFileId errors the row', async () => {
+  const { engine, calls } = scripted('ok');
+  const { sheet, worker } = setup([job('a', { context: { imageFileId: '' } })], engine);
+  await worker.tick();
+  await worker.idle();
+  assert.equal(calls.length, 0);
+  assert.equal(sheet.row('a').error_message, 'image not used: imageFileId is not a valid file id');
+});
+
+test('a slow download does not hold up other rows', async () => {
+  const { engine, calls } = scripted('ok');
+  let arrive;
+  const pics = pictures(() => new Promise((r) => { arrive = r; }));
+  const { sheet, worker } = setup([pictured('slow'), job('quick')], engine, { fetchImage: pics.fetchImage });
+  await worker.tick();
+  await tick(); await tick();
+  assert.equal(sheet.row('quick').status, 'done');
+  assert.equal(sheet.row('slow').status, 'processing');
+  arrive(PIC);
+  await worker.idle();
+  assert.equal(sheet.row('slow').status, 'done');
+  assert.equal(calls.length, 2);
+});
+
+test('an isolated picture row is retried once with the same download', async () => {
+  const { engine, calls } = scripted('mail owner@example.com', 'clean');
+  const pics = pictures();
+  const { sheet, worker } = setup([pictured('a', { isolated: true })], engine, { fetchImage: pics.fetchImage });
+  await worker.tick();
+  await worker.idle();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].opts.image, PIC);
+  assert.equal(pics.calls.length, 1);
+  assert.equal(sheet.row('a').response, 'clean');
+});
+
+test('shutdown during a download hands the row back and starts nothing', async () => {
+  const { engine, calls } = scripted('ok');
+  const killed = [];
+  let arrive;
+  const pics = pictures((fileId, { children }) => new Promise((r) => {
+    arrive = r;
+    children.add({ kill: (signal) => killed.push(signal) });
+  }));
+  const { sheet, worker } = setup([pictured('a')], engine, { fetchImage: pics.fetchImage, shutdownGraceMs: 20 });
+  await worker.tick();
+  await tick();
+  await worker.shutdown();
+  arrive(PIC);
+  await tick(); await tick();
+  assert.deepEqual(killed, ['SIGKILL']);
+  assert.equal(calls.length, 0);
+  assert.equal(sheet.row('a').status, 'pending');
+  assert.equal(sheet.row('a').claimed_by, '');
+});
+
+test('an expired picture row is not downloaded', async () => {
+  const { engine } = scripted('ok');
+  const pics = pictures();
+  const { sheet, worker } = setup([pictured('a', { expiresAt: new Date(Date.now() - 1000).toISOString() })],
+    engine, { fetchImage: pics.fetchImage });
+  await worker.tick();
+  assert.equal(pics.calls.length, 0);
+  assert.equal(sheet.row('a').status, 'error');
+});

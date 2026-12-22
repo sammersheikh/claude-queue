@@ -15,12 +15,28 @@ function describeCall(args) {
   return (body < 0 ? args : args.slice(0, body)).join(' ');
 }
 
-function runGws(args, { timeoutMs = 10000 } = {}) {
+// cwd: gws only writes a download inside its working folder.
+// children: a Set that holds a kill handle while the call runs (shutdown).
+function runGws(args, { timeoutMs = 10000, cwd, children } = {}) {
   return new Promise((resolve, reject) => {
     // Its own process group: the installed `gws` is a Node wrapper around the
     // real binary, and killing only the wrapper leaves a write running that can
     // land long after it was reported as timed out.
-    const child = spawn(GWS_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const child = spawn(GWS_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, cwd });
+    const handle = {
+      kill() {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch (e) {
+          child.kill('SIGKILL');
+        }
+      },
+    };
+    if (children) children.add(handle);
+    const finished = () => {
+      clearTimeout(timer);
+      if (children) children.delete(handle);
+    };
     // Decode as UTF-8 across chunks so a multi-byte character split between
     // two reads is not turned into replacement characters.
     child.stdout.setEncoding('utf8');
@@ -28,21 +44,17 @@ function runGws(args, { timeoutMs = 10000 } = {}) {
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch (e) {
-        child.kill('SIGKILL');
-      }
+      handle.kill();
       reject(new Error(`gws ${describeCall(args)} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     child.stdout.on('data', (d) => (stdout += d));
     child.stderr.on('data', (d) => (stderr += d));
     child.on('error', (err) => {
-      clearTimeout(timer);
+      finished();
       reject(err);
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      finished();
       if (code !== 0) {
         const error = new Error(stderr.trim() || `gws exited ${code}`);
         try {
