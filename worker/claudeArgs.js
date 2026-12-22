@@ -25,6 +25,10 @@ const { TOOLSET_SYSTEM_PROMPT } = require('./guard');
 // toolset  - `{"toolset": "<name>"}`: run as a read-only agent whose only tools
 //            are the MCP tools of that host-registered toolset (toolsets.js).
 //            opts.toolset here is the loaded host entry, never row text.
+// image    - the row named a picture (`{"imageFileId": "..."}`). The picture and
+//            the prompt go to claude on stdin (imageInput), and no tool or MCP
+//            server is ever enabled.
+
 // Argument list for a toolset row. No built-in tools, no other MCP servers, no
 // user settings, and no bypassPermissions: only the listed MCP tools are
 // pre-approved. `--` keeps the prompt from being read as one more tool name.
@@ -48,8 +52,9 @@ function buildToolsetArgs(prompt, model, toolset) {
 
 function buildClaudeArgs(prompt, model, opts) {
   opts = opts || {};
-  const tools = opts.tools || '';
+  const tools = opts.image ? '' : opts.tools || '';
   if (opts.toolset) {
+    if (opts.image) throw new Error('a row cannot have both a toolset and an image');
     if (tools) throw new Error('a row cannot have both a tools column and a toolset');
     return buildToolsetArgs(prompt, model, opts.toolset);
   }
@@ -62,19 +67,38 @@ function buildClaudeArgs(prompt, model, opts) {
     args.push('--permission-mode', 'bypassPermissions');
     args.push('--output-format', 'stream-json');
     args.push('--verbose');
-  } else if (opts.noTools) {
+  } else if (opts.noTools || opts.image) {
     args.push('--tools', '');
     args.push('--strict-mcp-config');
   }
-  args.push(prompt);
+  if (opts.image) {
+    args.push('--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose');
+  } else {
+    args.push(prompt);
+  }
   return args;
+}
+
+// The one stdin line of a picture row: a user message holding both.
+function imageInput(prompt, image) {
+  return `${JSON.stringify({
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } },
+        { type: 'text', text: prompt },
+      ],
+    },
+  })}\n`;
 }
 
 // The row's context column is optional free-form JSON. Anything unparseable
 // means "no flags". Flags count only when literally true; noLocalFallback,
-// expiresAt, toolset and badToolset appear in the result only when set. A
-// toolset value that is not a valid name sets badToolset, so the row errors
-// instead of quietly running without its tools.
+// expiresAt, imageFileId, toolset and badToolset appear in the result only when
+// set. imageFileId is passed through as it is, so a bad value errors the row
+// instead of being ignored. A toolset value that is not a valid name sets
+// badToolset, so the row errors instead of quietly running without its tools.
 function rowFlags(contextCell) {
   const flags = { noTools: false, isolated: false };
   if (!contextCell) return flags;
@@ -89,10 +113,11 @@ function rowFlags(contextCell) {
       if (typeof ctx.toolset === 'string' && TOOLSET_NAME_RE.test(ctx.toolset)) flags.toolset = ctx.toolset;
       else flags.badToolset = true;
     }
+    if (ctx.imageFileId !== undefined) flags.imageFileId = ctx.imageFileId;
   } catch (_) {
     // Not JSON: no flags.
   }
   return flags;
 }
 
-module.exports = { buildClaudeArgs, rowFlags };
+module.exports = { buildClaudeArgs, imageInput, rowFlags };

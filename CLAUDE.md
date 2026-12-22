@@ -29,10 +29,11 @@ Create your own spreadsheet. Put the ID only in `worker/.env` (`SHEET_ID`) and i
 - `worker/engine.js` - spawns `claude -p` or the local model, fallback policy
 - `worker/guard.js` - isolated rows: system prompt, neutral cwd, output guard, error scrubbing
 - `worker/toolsets.js`, `worker/toolsetRun.js` - rows with `{"toolset": "<name>"}`: read-only agent with only that toolset's MCP tools, streamed to column K as JSON (README "Toolsets"; host file `worker/toolsets.json`, gitignored)
+- `worker/image.js` - picture rows (`{"imageFileId"}` in context): checks and downloads the Drive file
 - `worker/archive.js` - moves old finished rows to the `Archive` tab (dry run unless `--apply`)
 - `worker/testing/fakeSheet.js` - in-memory sheet for `npm test`
 - `worker/localModel.js` - HTTP client for a local OpenAI-compatible server (llama-server)
-- `worker/gws.js` - wrapper for `gws sheets` calls
+- `worker/gws.js` - wrapper for `gws sheets` and `gws drive` calls
 - `worker/submit.js` - CLI smoke test
 - `gas-library/ClaudeQueue.gs` - `submit` / `status` / `poll` / `ask` / `cancel` (vendored into other projects)
 
@@ -70,6 +71,8 @@ npm test
 - A row with `completed_at` filled is never run; clear it to re-run by hand.
 - Archive with `node archive.js` (dry run), `--apply` with the worker stopped, or `AUTO_ARCHIVE=1`.
 - launchd needs `ExitTimeOut` above `SHUTDOWN_GRACE_SEC` or a stop kills the worker before it hands rows back.
+- Picture rows: only files named `claude-queue-image-*` are ever read, claude gets no tools, there is no local fallback, and the client deletes the file. Do not loosen the name check: it is what stops a queue row from reading any file in the worker's Drive.
+- `gws` writes a download only inside its working folder, so pass `cwd` and a relative `-o`.
 - Tool-use mode uses `--permission-mode bypassPermissions`. Keep the `tools` allowlist narrow.
 - Toolset rows must stay read-only and never use `bypassPermissions`: they are re-run after a shutdown, and their text comes from coworkers.
 

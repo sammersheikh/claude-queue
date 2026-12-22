@@ -421,3 +421,18 @@ test('a row without a toolset is run exactly as before', async () => {
   assert.equal(sheet.row('a').response, 'ok');
   assert.deepEqual(loaded, []);
 });
+
+test('a row with both a toolset and a picture errors, and nothing is downloaded or run', async () => {
+  let ran = 0;
+  let fetched = 0;
+  const engine = { run: async () => { ran++; return { response: 'x', engine: 'claude' }; } };
+  const { sheet, worker } = setup([job('a', { context: { ...CTX, imageFileId: 'file-1' } })], engine, {
+    fetchImage: async () => { fetched++; return { mediaType: 'image/png', data: '' }; },
+  });
+  await worker.tick();
+  await worker.idle();
+  assert.equal(sheet.row('a').status, 'error');
+  assert.match(sheet.row('a').error_message, /both a toolset and imageFileId/);
+  assert.deepEqual([ran, fetched], [0, 0]);
+  assert.throws(() => buildClaudeArgs('q', '', { toolset: TOOLSET, image: true }), /both a toolset and an image/);
+});

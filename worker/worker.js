@@ -6,6 +6,7 @@ const gws = require('./gws');
 const localModel = require('./localModel');
 const { createEngine } = require('./engine');
 const { rowFlags } = require('./claudeArgs');
+const { fetchImage: fetchDriveImage } = require('./image');
 const guard = require('./guard');
 const toolsets = require('./toolsets');
 const lock = require('./lock');
@@ -57,6 +58,7 @@ function within(promise, ms) {
  * sheets:   the gws.js functions (or a fake)
  * engine:   { run(prompt, model, opts) -> { response, engine } }
  * identity: host identifiers for isolated rows (guard.loadHostIdentity)
+ * fetchImage(fileId, { children }) -> { mediaType, data } for picture rows
  */
 function createWorker({
   sheets,
@@ -65,6 +67,7 @@ function createWorker({
   log: say = log,
   now = () => Date.now(),
   archive = runArchive,
+  fetchImage = fetchDriveImage,
   sheetId,
   sheetName = 'Queue',
   workerId,
@@ -275,6 +278,20 @@ function createWorker({
     };
   }
 
+  // A row that names a picture never runs without it: any problem errors it.
+  async function loadImage(job) {
+    if (job.tools) throw new Error('a row cannot have both tools and imageFileId');
+    let image;
+    try {
+      image = await fetchImage(job.imageFileId, { children: job.children });
+    } catch (err) {
+      if (err.cause) say(`id=${job.id}: ${err.message}: ${err.cause.message}`);
+      throw err;
+    }
+    if (job.abandoned) throw new Error('worker is shutting down');
+    return image;
+  }
+
   // Run the engine; for isolated rows, check the answer before it is used.
   async function execute(job) {
     let toolset;
@@ -283,13 +300,18 @@ function createWorker({
       if (job.tools) throw new Error('a row cannot have both a tools column and a toolset');
       toolset = loadToolset(job.toolset);
     }
+    if ((job.toolset || job.badToolset) && job.imageFileId !== undefined) {
+      throw new Error('a row cannot have both a toolset and imageFileId');
+    }
+    const image = job.imageFileId === undefined ? undefined : await loadImage(job);
     const progress = toolset ? streamWriter(job) : job.tools ? progressWriter(job) : null;
     const attempt = () => engine.run(job.prompt, job.model, {
       tools: job.tools,
-      noTools: job.noTools,
+      noTools: job.noTools || !!image,
       isolated: job.isolated,
       noLocalFallback: job.noLocalFallback,
       toolset,
+      image,
       onProgress: progress ? progress.write : undefined,
       children: job.children,
       aborted: (err) => job.abandoned || (stopping && !!(err && err.interrupted)),
@@ -378,6 +400,7 @@ function createWorker({
       abandoned: false,
       writing: false,
     };
+    if (flags.imageFileId !== undefined) job.imageFileId = flags.imageFileId;
 
     // Toolset rows always get the isolated output guard. The claim read has
     // just confirmed the row, so the first progress write need not look again.
@@ -412,8 +435,10 @@ function createWorker({
       return;
     }
 
-    say(`claimed row ${rowNumber} (id=${job.id}, tools=${job.tools ? 'yes' : job.noTools ? 'disabled' : 'no'}` +
-        `${job.isolated ? ', isolated' : ''}${job.toolset ? `, toolset=${job.toolset}` : ''})`);
+    const pictured = job.imageFileId !== undefined;
+    say(`claimed row ${rowNumber} (id=${job.id}, ` +
+        `tools=${job.tools ? 'yes' : job.noTools || pictured ? 'disabled' : 'no'}` +
+        `${job.isolated ? ', isolated' : ''}${pictured ? ', image' : ''}${job.toolset ? `, toolset=${job.toolset}` : ''})`);
     jobs.add(job);
     job.promise = runJob(job).finally(() => jobs.delete(job));
   }

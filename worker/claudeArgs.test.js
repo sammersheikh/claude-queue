@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { buildClaudeArgs, rowFlags } = require('./claudeArgs');
+const { buildClaudeArgs, imageInput, rowFlags } = require('./claudeArgs');
 
 test('plain row keeps the old argument list', () => {
   assert.deepStrictEqual(buildClaudeArgs('hi', 'haiku', {}), ['-p', '--model', 'haiku', 'hi']);
@@ -34,4 +34,38 @@ test('isolated row loads no setting sources, prompt stays last', () => {
   const t = buildClaudeArgs('hi', '', { tools: 'Bash(ls:*)', isolated: true });
   assert.ok(t.includes('--setting-sources'));
   assert.strictEqual(t[t.length - 1], 'hi');
+});
+
+test('an image row has no tools and takes its prompt on stdin', () => {
+  const stream = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
+  assert.deepStrictEqual(buildClaudeArgs('hi', 'sonnet', { image: {} }),
+    ['-p', '--model', 'sonnet', '--tools', '', '--strict-mcp-config', ...stream]);
+  assert.deepStrictEqual(
+    buildClaudeArgs('hi', 'sonnet', { image: {}, isolated: true, systemPrompt: 'S', tools: 'Bash' }),
+    ['-p', '--model', 'sonnet', '--setting-sources', '', '--system-prompt', 'S',
+      '--tools', '', '--strict-mcp-config', ...stream]);
+});
+
+test('the stdin line carries the picture, then the prompt', () => {
+  const line = imageInput('what is this', { mediaType: 'image/png', data: 'QUJD' });
+  assert.ok(line.endsWith('\n') && !line.slice(0, -1).includes('\n'));
+  assert.deepStrictEqual(JSON.parse(line), {
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } },
+        { type: 'text', text: 'what is this' },
+      ],
+    },
+  });
+});
+
+test('rowFlags passes imageFileId through whenever the key is there', () => {
+  assert.deepStrictEqual(rowFlags('{"imageFileId":"abc"}'),
+    { noTools: false, isolated: false, imageFileId: 'abc' });
+  // A bad value is kept, so the row errors instead of running without a picture.
+  assert.strictEqual(rowFlags('{"imageFileId":null}').imageFileId, null);
+  assert.strictEqual(rowFlags('{"imageFileId":""}').imageFileId, '');
+  assert.ok(!('imageFileId' in rowFlags('{"noTools":true}')));
 });

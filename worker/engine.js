@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { parseEvent } = require('./streamParser');
 const { claudeExitMessage, combinedFailure } = require('./engineErrors');
-const { buildClaudeArgs } = require('./claudeArgs');
+const { buildClaudeArgs, imageInput } = require('./claudeArgs');
 const { ISOLATED_SYSTEM_PROMPT, isolatedDir } = require('./guard');
 const { runToolset } = require('./toolsetRun');
 
@@ -16,24 +16,27 @@ function noToolsDir() {
   return dir;
 }
 
-// opts: tools, noTools, isolated, onProgress(text), children (Set that holds the
-// live process so shutdown can kill it).
+// opts: tools, noTools, isolated, image ({ mediaType, data }), onProgress(text),
+// children (Set that holds the live process so shutdown can kill it).
 function runClaude(prompt, model, opts, { timeoutMs, spawnFn = spawn }) {
   const tools = opts.tools || '';
+  const image = opts.image;
+  const streamed = !!(tools || image); // stdout is stream-json, not the answer
 
   return new Promise((resolve, reject) => {
     const args = buildClaudeArgs(prompt, model, {
       tools,
       noTools: opts.noTools,
       isolated: opts.isolated,
+      image,
       systemPrompt: opts.isolated ? ISOLATED_SYSTEM_PROMPT : '',
     });
     // A tool-less row also runs from an empty folder, so even a CLI change that
     // re-enabled a tool would find nothing to read. An isolated row always runs
     // from a folder whose path names nobody.
-    const spawnOpts = { stdio: ['ignore', 'pipe', 'pipe'] };
+    const spawnOpts = { stdio: [image ? 'pipe' : 'ignore', 'pipe', 'pipe'] };
     if (opts.isolated) spawnOpts.cwd = isolatedDir();
-    else if (!tools && opts.noTools) spawnOpts.cwd = noToolsDir();
+    else if (!tools && (opts.noTools || image)) spawnOpts.cwd = noToolsDir();
 
     const child = spawnFn('claude', args, spawnOpts);
     if (opts.children) opts.children.add(child);
@@ -68,7 +71,7 @@ function runClaude(prompt, model, opts, { timeoutMs, spawnFn = spawn }) {
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
       stdoutBuf += chunk;
-      if (!tools) return; // plain mode: stdout is the answer
+      if (!streamed) return; // plain mode: stdout is the answer
       let idx;
       while ((idx = stdoutBuf.indexOf('\n')) >= 0) {
         const line = stdoutBuf.slice(0, idx);
@@ -77,6 +80,10 @@ function runClaude(prompt, model, opts, { timeoutMs, spawnFn = spawn }) {
       }
     });
     child.stderr.on('data', (d) => (stderr += d));
+    if (image) {
+      child.stdin.on('error', () => {}); // claude gone early: 'close' reports why
+      child.stdin.end(imageInput(prompt, image));
+    }
 
     const finished = () => {
       clearTimeout(timer);
@@ -90,8 +97,8 @@ function runClaude(prompt, model, opts, { timeoutMs, spawnFn = spawn }) {
 
     child.on('close', (code, signal) => {
       finished();
-      // Flush any remaining buffered line in tools mode.
-      if (tools && stdoutBuf.trim()) handleLine(stdoutBuf.trim());
+      // Flush any remaining buffered line of a stream.
+      if (streamed && stdoutBuf.trim()) handleLine(stdoutBuf.trim());
 
       const fail = (err) => {
         // Lets shutdown tell "we were interrupted" from a real failure.
@@ -99,9 +106,11 @@ function runClaude(prompt, model, opts, { timeoutMs, spawnFn = spawn }) {
         reject(err);
       };
       if (killed) return reject(new Error(`claude timed out after ${timeoutMs}ms`));
-      if (code !== 0) return fail(new Error(claudeExitMessage(code, stderr, stdoutBuf, tools ? streamError : '')));
+      // A picture row has no other place to report an API error than its result.
+      const reported = image ? streamError || finalText : tools ? streamError : '';
+      if (code !== 0) return fail(new Error(claudeExitMessage(code, stderr, stdoutBuf, reported)));
 
-      if (tools) {
+      if (streamed) {
         if (streamError) return reject(new Error(streamError));
         if (sawFinal) return resolve(finalText.trim());
         // stream-json ended without a result event, treat as error.
@@ -149,11 +158,20 @@ function createEngine({
     // Toolset rows are claude only, with no fallback: an answer made without
     // the tools would be a guess.
     if (opts.toolset) {
+      if (opts.image) throw new Error('a row cannot have both a toolset and an image');
       if (tools) throw new Error('a row cannot have both a tools column and a toolset');
       if (wantedLocal) {
         throw new Error(`model "${model}" routes to the local server, which cannot use a toolset`);
       }
       return { response: await claude(prompt, model, opts), engine: 'claude' };
+    }
+
+    // A picture row is claude only, with no tools: the local model cannot see.
+    if (opts.image && tools) throw new Error('a row cannot have both tools and an image');
+    if (opts.image && wantedLocal) {
+      throw new Error(
+        `model "${model}" routes to the local server, which cannot read images; use a claude model`
+      );
     }
 
     // Tool-use rows stay on claude: the local server has no tool loop here, and
@@ -183,7 +201,7 @@ function createEngine({
     try {
       return { response: await claude(prompt, model, opts), engine: 'claude' };
     } catch (claudeErr) {
-      if (!fallbackFromClaude || opts.noLocalFallback) throw claudeErr;
+      if (!fallbackFromClaude || opts.noLocalFallback || opts.image) throw claudeErr;
       if (tools) throw claudeErr; // local cannot honour the tools allowlist
       if (opts.aborted && opts.aborted(claudeErr)) throw claudeErr;
       log(`claude failed (${claudeErr.message}); falling back to local model`);
