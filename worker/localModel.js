@@ -4,7 +4,7 @@
 // Used as an optional engine for queue rows: either because a caller asked for
 // it by name in the model column, or as a fallback when `claude -p` fails.
 //
-// Nothing here shells out to a CLI — it is a plain HTTP call, so the worker
+// Nothing here shells out to a CLI - it is a plain HTTP call, so the worker
 // stays dependency-free. Configure with env vars (see .env.example).
 
 const http = require('http');

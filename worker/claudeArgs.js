@@ -15,12 +15,18 @@
 //            CLAUDE.md, memory and personal settings never reach the model.
 //            For rows whose output goes to coworkers (Jira tickets, shared
 //            docs). Keeps subscription auth, unlike --bare. Any row type.
+//            The worker also passes systemPrompt for these rows (see guard.js).
+// noLocalFallback - `{"noLocalFallback": true}`: a claude failure errors the
+//            row instead of retrying on the local model.
+// expiresAt - `{"expiresAt": "<ISO time>"}`: a row still pending after this is
+//            failed instead of run.
 function buildClaudeArgs(prompt, model, opts) {
   opts = opts || {};
   const tools = opts.tools || '';
   const args = ['-p'];
   if (model) args.push('--model', model);
   if (opts.isolated) args.push('--setting-sources', '');
+  if (opts.systemPrompt) args.push('--system-prompt', opts.systemPrompt);
   if (tools) {
     args.push('--allowed-tools', tools);
     args.push('--permission-mode', 'bypassPermissions');
@@ -35,18 +41,22 @@ function buildClaudeArgs(prompt, model, opts) {
 }
 
 // The row's context column is optional free-form JSON. Anything unparseable
-// means "no flags".
+// means "no flags". Flags count only when literally true; noLocalFallback and
+// expiresAt appear in the result only when set.
 function rowFlags(contextCell) {
-  if (!contextCell) return { noTools: false, isolated: false };
+  const flags = { noTools: false, isolated: false };
+  if (!contextCell) return flags;
   try {
     const ctx = JSON.parse(String(contextCell));
-    return {
-      noTools: !!(ctx && ctx.noTools === true),
-      isolated: !!(ctx && ctx.isolated === true),
-    };
+    if (!ctx) return flags;
+    flags.noTools = ctx.noTools === true;
+    flags.isolated = ctx.isolated === true;
+    if (ctx.noLocalFallback === true) flags.noLocalFallback = true;
+    if (typeof ctx.expiresAt === 'string') flags.expiresAt = ctx.expiresAt;
   } catch (_) {
-    return { noTools: false, isolated: false };
+    // Not JSON: no flags.
   }
+  return flags;
 }
 
 module.exports = { buildClaudeArgs, rowFlags };
