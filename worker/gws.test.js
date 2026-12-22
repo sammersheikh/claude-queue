@@ -12,6 +12,18 @@ const fake = path.join(dir, 'gws');
 fs.writeFileSync(
   fake,
   `#!${process.execPath}\n` +
+    // Like the installed gws: a wrapper that spawnSyncs the thing doing the work.
+    "if (process.argv[2] === 'slow') {\n" +
+    "  require('child_process').spawnSync(process.execPath, ['-e',\n" +
+    "    'setTimeout(() => require(\"fs\").writeFileSync(process.argv[1], \"x\"), 700)', process.argv[3]]);\n" +
+    '  process.exit(0);\n' +
+    '}\n' +
+    "if (process.argv[2] === 'bad') {\n" +
+    "  process.stdout.write(JSON.stringify({ error: { code: 400, message: 'no' } }));\n" +
+    "  process.stderr.write('error[api]: no');\n" +
+    '  process.exitCode = 1;\n' +
+    '  return;\n' +
+    '}\n' +
     "process.stdout.write(Buffer.from('{\"v\":\"caf'));\n" +
     'process.stdout.write(Buffer.from([0xc3]));\n' +
     "setTimeout(() => process.stdout.write(Buffer.concat([Buffer.from([0xa9]), Buffer.from('\"}')])), 50);\n",
@@ -19,6 +31,17 @@ fs.writeFileSync(
 fs.chmodSync(fake, 0o755);
 process.env.GWS_BIN = fake;
 const { runGws } = require('./gws');
+
+test('a timeout kills the whole process group, so nothing lands later', async () => {
+  const marker = path.join(dir, 'landed');
+  await assert.rejects(runGws(['slow', marker], { timeoutMs: 300 }), /timed out/);
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test('an API failure carries its status code', async () => {
+  await assert.rejects(runGws(['bad']), (err) => err.apiCode === 400 && /error\[api\]: no/.test(err.message));
+});
 
 test('keeps a multi-byte character split across chunks intact', async () => {
   const out = await runGws([]);

@@ -101,6 +101,7 @@ async function runArchive({
   sheetName = 'Queue',
   archiveName = 'Archive',
   olderThanDays = DEFAULT_DAYS,
+  maxRows = Infinity,
   apply = false,
   now = () => Date.now(),
   log = console.log,
@@ -119,7 +120,7 @@ async function runArchive({
   let count = 0;
   while (count < head.length && head[count] && eligible(head[count][0], head[count][1])) count++;
   // Sheets refuses to delete every row below the frozen header.
-  count = Math.max(0, Math.min(count, queue.gridProperties.rowCount - 2));
+  count = Math.max(0, Math.min(count, queue.gridProperties.rowCount - 2, maxRows));
 
   let rows = count ? await readRows(sheets, sheetId, sheetName, 2, count + 1, width) : [];
   const stopAt = rows.findIndex((r) => !r[0] || !eligible(r[2], r[3]) || bytes(r) > MAX_ROW_BYTES);

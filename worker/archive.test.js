@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
+const { once } = require('events');
 const { runArchive, columnLetter } = require('./archive');
 const { lockHolder } = require('./lock');
 const { fakeSheet, job, HEADER } = require('./testing/fakeSheet');
@@ -125,11 +127,36 @@ test('column letters', () => {
   assert.deepEqual([1, 12, 26, 27].map(columnLetter), ['A', 'L', 'Z', 'AA']);
 });
 
-test('the lock is held only by a live process', (t) => {
+async function holderWhen(t, ...argv) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', ...argv]);
+  t.after(() => child.kill('SIGKILL'));
+  await once(child, 'spawn');
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lock-')), '.worker.lock');
-  assert.equal(lockHolder(file), 0);
-  fs.writeFileSync(file, String(process.ppid));
-  assert.equal(lockHolder(file), process.ppid);
-  fs.writeFileSync(file, '999999');
-  assert.equal(lockHolder(file), 0);
+  fs.writeFileSync(file, String(child.pid));
+  return { holder: lockHolder(file), pid: child.pid, file };
+}
+
+test('a live worker or archive run holds the lock', async (t) => {
+  for (const script of ['worker.js', 'archive.js', './worker.js', path.join(__dirname, 'worker.js')]) {
+    const { holder, pid } = await holderWhen(t, script);
+    assert.equal(holder, pid, script);
+  }
+});
+
+test('a reused pid does not hold the lock', async (t) => {
+  assert.equal((await holderWhen(t)).holder, 0);
+  assert.equal((await holderWhen(t, '/somewhere/else/worker.js')).holder, 0);
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lock-')), '.worker.lock');
+  assert.equal(lockHolder(file), 0); // no lock file
+  for (const pid of ['1', '999999', 'junk']) { // pid 1: alive, not ours, kill() says EPERM
+    fs.writeFileSync(file, pid);
+    assert.equal(lockHolder(file), 0, pid);
+  }
+});
+
+test('a capped run moves only that many rows', async () => {
+  const sheet = queue();
+  assert.equal((await run(sheet, { maxRows: 2 })).moved, 2);
+  assert.deepEqual(ids(sheet.rows), ['c', 'stop', 'd', 'new']);
+  assert.equal((await run(sheet)).moved, 1);
 });

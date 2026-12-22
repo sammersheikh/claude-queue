@@ -64,7 +64,9 @@ npm test
 - GAS web apps cap at 6 minutes. Prefer async submit + client poll over `ClaudeQueue.ask` on long prompts.
 - Callers run old copies of the library: keep columns, status values and the meaning of absent context flags.
 - Rows move when archived, so never write by a remembered row number without checking column A holds the id.
-- Poll only the status column. Sheets allows about 60 reads a minute per user.
+- Poll only the status column. Sheets allows about 60 reads and 60 writes a minute per user.
+- A timed out `gws` write may still have landed. Never trade an answer for an error on a timeout, and never start a job whose id is already held.
+- A row with `completed_at` filled is never run; clear it to re-run by hand.
 - Archive with `node archive.js` (dry run), `--apply` with the worker stopped, or `AUTO_ARCHIVE=1`.
 - launchd needs `ExitTimeOut` above `SHUTDOWN_GRACE_SEC` or a stop kills the worker before it hands rows back.
 - Tool-use mode uses `--permission-mode bypassPermissions`. Keep the `tools` allowlist narrow.

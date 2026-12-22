@@ -164,19 +164,6 @@ test('a failed write of the answer is retried', async () => {
   assert.equal(sheet.row('a').status, 'done');
 });
 
-test('a result that could not be written is recorded on a later poll', async () => {
-  const { engine, calls } = scripted('ok');
-  const { sheet, worker } = setup([job('a')], engine);
-  sheet.fail('update', { match: (d) => /!(E|I)\d/.test(d), times: 6, message: 'offline' });
-  await worker.tick();
-  await worker.idle();
-  assert.equal(sheet.row('a').status, 'processing');
-  await worker.tick();
-  assert.equal(sheet.row('a').status, 'error');
-  assert.equal(sheet.row('a').error_message, 'offline');
-  assert.equal(calls.length, 1);
-});
-
 test('a claim that cannot be confirmed is handed back and run later', async () => {
   const { engine, calls } = scripted('ok');
   const { sheet, worker } = setup([job('a')], engine);
@@ -376,7 +363,7 @@ test('auto archive runs once a day, only when idle', async () => {
   const { sheet, worker } = setup([job('a')], held.engine, {
     autoArchive: true,
     now: () => clock,
-    archive: async (opts) => { runs.push(opts.apply); return { moved: 0 }; },
+    archive: async (opts) => { runs.push([opts.apply, opts.maxRows]); return { moved: 0 }; },
   });
   await worker.tick();
   await tick();
@@ -386,9 +373,242 @@ test('auto archive runs once a day, only when idle', async () => {
   await worker.idle();
   await worker.tick();
   await worker.tick();
-  assert.deepEqual(runs, [true]);
+  assert.deepEqual(runs, [[true, 200]]);
   clock += 25 * 3600000;
   await worker.tick();
   assert.equal(runs.length, 2);
   assert.ok(sheet.row('a'));
+});
+
+// --- results that cannot be written yet ---
+
+const writes = (d) => /!(E|I)\d/.test(d);
+
+test('an answer is kept and written once the sheet is reachable again', async () => {
+  const { engine, calls } = scripted('GOOD');
+  const { sheet, worker } = setup([job('a')], engine);
+  sheet.fail('update', { match: writes, times: 40, message: 'offline' });
+  await worker.tick();
+  await worker.idle();
+  for (let i = 0; i < 30; i++) await worker.tick();
+  assert.equal(sheet.row('a').status, 'processing');
+  for (let i = 0; i < 12; i++) await worker.tick();
+  assert.equal(sheet.row('a').status, 'done');
+  assert.equal(sheet.row('a').response, 'GOOD');
+  assert.equal(sheet.row('a').error_message, '');
+  assert.equal(calls.length, 1);
+});
+
+test('an error that cannot be written is kept too', async () => {
+  const { engine } = scripted(new Error('usage limit'));
+  const { sheet, worker } = setup([job('a')], engine);
+  sheet.fail('update', { match: writes, times: 30, message: 'offline' });
+  await worker.tick();
+  await worker.idle();
+  for (let i = 0; i < 30; i++) await worker.tick();
+  assert.equal(sheet.row('a').error_message, 'usage limit');
+});
+
+test('a done write that lands but reports failure never turns into an error', async () => {
+  const { engine } = scripted('GOOD');
+  const { sheet, worker } = setup([job('a')], engine);
+  sheet.hooks.afterUpdate = (range) => { if (writes(range)) throw new Error('timed out'); };
+  await worker.tick();
+  await worker.idle();
+  await worker.tick();
+  assert.equal(sheet.row('a').status, 'done');
+  assert.equal(sheet.row('a').response, 'GOOD');
+  assert.equal(sheet.row('a').error_message, '');
+  assert.ok(!sheet.calls.some((c) => c.op === 'update' && /!I\d/.test(c.detail)));
+});
+
+test('an answer the sheet refuses becomes an error at once', async () => {
+  for (const refusal of [
+    { message: 'Your input contains more than the maximum of 50000 characters in a single cell.' },
+    { message: 'spawn E2BIG', code: 'E2BIG' },
+    { message: 'error[api]: bad value', apiCode: 400 },
+  ]) {
+    const { engine } = scripted('huge');
+    const { sheet, worker } = setup([job('a')], engine);
+    sheet.fail('update', { match: (d) => d.includes('!E'), ...refusal });
+    await worker.tick();
+    await worker.idle();
+    assert.equal(sheet.row('a').status, 'error');
+    assert.equal(sheet.row('a').error_message, refusal.message);
+    assert.equal(sheet.calls.filter((c) => c.op === 'update' && c.detail.includes('!E')).length, 1);
+  }
+});
+
+// --- rows this worker owns but is not running ---
+
+test('a late release cannot start a running job twice', async () => {
+  const held = heldEngine();
+  const { sheet, worker } = setup([job('a', { tools: 'Bash' })], held.engine);
+  await worker.tick();
+  await tick();
+  sheet.rows[1][2] = 'pending'; // a timed out release lands now
+  sheet.rows[1][6] = '';
+  await worker.tick();
+  await tick();
+  assert.equal(held.calls.length, 1);
+  assert.equal(worker.jobs.size, 1);
+  assert.equal(sheet.row('a').status, 'processing');
+  held.calls[0].done();
+  await worker.idle();
+  assert.equal(sheet.row('a').status, 'done');
+});
+
+test('a late release cannot re-run a job whose answer is still waiting', async () => {
+  const { engine, calls } = scripted('GOOD');
+  const { sheet, worker } = setup([job('a')], engine);
+  sheet.fail('update', { match: writes, times: 4, message: 'offline' });
+  await worker.tick();
+  await worker.idle();
+  sheet.rows[1][2] = 'pending';
+  sheet.rows[1][6] = '';
+  await worker.tick(); // flush fails once more, then the row is claimed again
+  await worker.tick();
+  assert.equal(calls.length, 1);
+  assert.equal(sheet.row('a').response, 'GOOD');
+  assert.equal(sheet.row('a').status, 'done');
+});
+
+test('own rows with no job are settled on the second stale check', async () => {
+  let clock = Date.now();
+  const held = heldEngine();
+  const mine = { status: 'processing', claimed_by: 'me-1' };
+  const { sheet, worker } = setup([
+    job('answered', { ...mine, response: 'r', completed_at: OLD() }),
+    job('failed', { ...mine, error_message: 'boom', completed_at: OLD() }),
+    job('lost', { ...mine, created_at: OLD() }),
+    job('young', mine),
+    job('running', { created_at: OLD() }),
+  ], held.engine, { now: () => clock });
+  await worker.tick();
+  await tick();
+  for (const id of ['answered', 'failed', 'lost', 'young']) assert.equal(sheet.row(id).status, 'processing');
+  clock += 6 * 60000;
+  await worker.tick();
+  assert.equal(sheet.row('answered').status, 'done');
+  assert.equal(sheet.row('failed').status, 'error');
+  assert.equal(sheet.row('failed').error_message, 'boom');
+  assert.equal(sheet.row('lost').status, 'error');
+  assert.equal(sheet.row('lost').error_message, 'worker restarted before this finished');
+  assert.equal(sheet.row('young').status, 'processing');
+  assert.equal(sheet.row('running').status, 'processing');
+  clock += 15 * 60000;
+  await worker.tick();
+  assert.equal(sheet.row('young').status, 'error');
+  assert.equal(sheet.row('running').status, 'processing');
+  held.calls[0].done();
+  await worker.idle();
+});
+
+test('a failed claim is handed back however long the sheet is unreachable', async () => {
+  const { engine, calls } = scripted('ok');
+  const { sheet, worker } = setup([job('a')], engine);
+  sheet.fail('get', { match: (d) => d === 'Queue!A2:L2', times: 1 });
+  await assert.rejects(worker.tick());
+  sheet.fail('get', { match: (d) => d === 'Queue!A2:L2', times: 12 });
+  for (let i = 0; i < 12; i++) await worker.tick();
+  assert.equal(sheet.row('a').status, 'processing');
+  await worker.tick();
+  await worker.idle();
+  assert.equal(calls.length, 1);
+  assert.equal(sheet.row('a').status, 'done');
+});
+
+test('no auto archive while a claim or a result is outstanding', async () => {
+  for (const failure of [
+    ['get', (d) => d === 'Queue!A2:L2'],
+    ['update', writes],
+  ]) {
+    let runs = 0;
+    const { engine } = scripted('ok');
+    const { sheet, worker } = setup([job('a')], engine, {
+      autoArchive: true,
+      archive: async () => { runs++; return { moved: 0 }; },
+    });
+    sheet.fail(failure[0], { match: failure[1], times: 50 });
+    await worker.tick().catch(() => {});
+    await worker.idle();
+    sheet.rows[1][2] = 'processing'; // nothing is pending
+    await worker.tick();
+    await worker.tick();
+    assert.equal(runs, 0, failure[0]);
+  }
+});
+
+// --- finished rows, quota ---
+
+test('a row deleted by hand before the claim does not re-run the finished row below', async () => {
+  const { engine, calls } = scripted('new answer');
+  const { sheet, worker } = setup([
+    job('deleted'),
+    job('next', { status: 'done', response: 'first answer', completed_at: OLD() }),
+  ], engine);
+  sheet.hooks.afterGet = (range) => {
+    if (range === 'Queue!C2:C' && sheet.rows[1][0] === 'deleted') sheet.rows.splice(1, 1);
+  };
+  await worker.tick();
+  await worker.idle();
+  assert.equal(calls.length, 0);
+  assert.equal(sheet.row('next').status, 'done');
+  assert.equal(sheet.row('next').response, 'first answer');
+});
+
+test('a pending row that already has completed_at gets its old status back', async () => {
+  const { engine, calls } = scripted('new answer');
+  const done = { completed_at: OLD() };
+  const { sheet, worker } = setup([
+    job('answered', { ...done, response: 'first answer' }),
+    job('failed', { ...done, error_message: 'boom' }),
+    job('empty', done),
+  ], engine);
+  await worker.tick();
+  assert.equal(calls.length, 0);
+  assert.equal(sheet.row('answered').status, 'done');
+  assert.equal(sheet.row('answered').response, 'first answer');
+  assert.equal(sheet.row('failed').status, 'error');
+  assert.equal(sheet.row('empty').status, 'done');
+});
+
+test('waiting tools rows are classified once, not on every poll', async () => {
+  const held = heldEngine();
+  const tools = { tools: 'Bash' };
+  const { sheet, worker } = setup([job('t1', tools), job('t2', tools), job('t3', tools)], held.engine);
+  const peeks = () => sheet.calls.filter((c) => c.op === 'batchGet' && c.detail.includes('!J')).map((c) => c.detail);
+  for (let i = 0; i < 5; i++) await worker.tick();
+  assert.deepEqual(peeks(), ['Queue!J4']);
+  sheet.rows.push(job('t4', tools));
+  await worker.tick();
+  await worker.tick();
+  assert.deepEqual(peeks(), ['Queue!J4', 'Queue!J5']);
+  held.calls[0].done();
+  await tick(); await tick();
+  await worker.tick(); // a slot is free: claimed without a peek
+  await tick();
+  assert.equal(held.calls.length, 3);
+  held.calls.forEach((c) => c.done());
+  await worker.idle();
+});
+
+test('progress is written at most every four seconds', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000000 });
+  const held = heldEngine();
+  const { sheet, worker } = setup([job('t', { tools: 'Bash' })], held.engine);
+  await worker.tick();
+  const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
+  const progressWrites = () => sheet.calls.filter((c) => c.op === 'update' && c.detail.includes('!K')).length;
+  held.calls[0].opts.onProgress('one');
+  await settle();
+  held.calls[0].opts.onProgress('two');
+  t.mock.timers.tick(3999);
+  await settle();
+  assert.equal(progressWrites(), 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(progressWrites(), 2);
+  held.calls[0].done();
+  await worker.idle();
 });

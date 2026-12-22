@@ -68,13 +68,22 @@ function matcher({ value, word }, flags) {
   return new RegExp(word ? `(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])` : body, flags);
 }
 
+// Undo the escapes a model is likely to put into markdown or a link:
+// name\@domain, name%40domain, name&#64;domain.
+function unescaped(text) {
+  return text.replace(/%40|&#0*64;|&#x0*40;|&commat;/gi, '@').replace(/\\/g, '');
+}
+
 // Kind of the first host identifier in the response that the prompt did not
 // already contain, or ''. Never returns the value itself.
 function findLeak(response, prompt, identity) {
-  const asked = String(prompt || '').toLowerCase();
+  const asked = String(prompt || '');
+  const answer = String(response || '');
+  const askedText = `${asked}\n${unescaped(asked)}`.toLowerCase();
   for (const item of identity) {
-    if (asked.includes(item.value.toLowerCase())) continue;
-    if (matcher(item, 'i').test(String(response || ''))) return item.kind;
+    if (askedText.includes(item.value.toLowerCase())) continue;
+    const re = matcher(item, 'i');
+    if (re.test(answer) || re.test(unescaped(answer))) return item.kind;
   }
   return '';
 }

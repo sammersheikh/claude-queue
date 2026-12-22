@@ -90,6 +90,16 @@ test('host identity: email from env, username only as a whole word', () => {
   assert.equal(findLeak('mail me@corp.test', 'from me@corp.test', identity), '');
 });
 
+test('escaped forms of the email are still caught', () => {
+  const identity = [{ kind: 'email', value: 'me@corp.test' }];
+  for (const form of ['me\\@corp.test', 'mailto:me%40corp.test', 'me&#64;corp.test', 'me&#x40;corp\\.test',
+    'me&commat;corp.test']) {
+    assert.equal(findLeak(`write to ${form}`, '', identity), 'email', form);
+    assert.equal(findLeak(`write to ${form}`, `from ${form}`, identity), '', form);
+    assert.equal(findLeak(`write to ${form}`, 'from me@corp.test', identity), '', form);
+  }
+});
+
 test('gws error text leaves out the request body', () => {
   assert.equal(describeCall(['values', 'update', '--params', '{}', '--json', '{"secret":1}']),
     'values update --params {}');

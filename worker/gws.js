@@ -17,7 +17,10 @@ function describeCall(args) {
 
 function runGws(args, { timeoutMs = 10000 } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(GWS_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    // Its own process group: the installed `gws` is a Node wrapper around the
+    // real binary, and killing only the wrapper leaves a write running that can
+    // land long after it was reported as timed out.
+    const child = spawn(GWS_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     // Decode as UTF-8 across chunks so a multi-byte character split between
     // two reads is not turned into replacement characters.
     child.stdout.setEncoding('utf8');
@@ -25,7 +28,11 @@ function runGws(args, { timeoutMs = 10000 } = {}) {
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
-      child.kill('SIGKILL');
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch (e) {
+        child.kill('SIGKILL');
+      }
       reject(new Error(`gws ${describeCall(args)} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     child.stdout.on('data', (d) => (stdout += d));
@@ -37,7 +44,13 @@ function runGws(args, { timeoutMs = 10000 } = {}) {
     child.on('close', (code) => {
       clearTimeout(timer);
       if (code !== 0) {
-        return reject(new Error(stderr.trim() || `gws exited ${code}`));
+        const error = new Error(stderr.trim() || `gws exited ${code}`);
+        try {
+          error.apiCode = JSON.parse(stdout).error.code; // e.g. 400, 429, 503
+        } catch (e) {
+          // not an API error
+        }
+        return reject(error);
       }
       try {
         resolve(stdout.trim() ? JSON.parse(stdout) : {});

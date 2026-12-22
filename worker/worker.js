@@ -26,12 +26,21 @@ const STALE_MESSAGE = 'worker restarted before this finished';
 const EXPIRED_MESSAGE = 'expired before a worker picked it up';
 const BLOCKED_MESSAGE = 'blocked: response contained host details';
 const CANCELLED_MESSAGE = 'cancelled by caller'; // written by ClaudeQueue.cancel
+const AUTO_ARCHIVE_ROWS = 200; // per run, so polling is not held up for long
 
 function log(...args) {
   console.log(new Date().toISOString(), ...args);
 }
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The sheet refused the content itself (cell over 50,000 characters, argument
+// too long), as opposed to a failure that another try could get past.
+function refused(err) {
+  const message = String(err.message || err);
+  return err.code === 'E2BIG' || /maximum of \d+ characters/i.test(message) ||
+    (err.apiCode === 400 && !/grid limits/i.test(message));
+}
 
 // Wait for a promise, but no longer than ms.
 function within(promise, ms) {
@@ -64,15 +73,17 @@ function createWorker({
   staleCheckMs = 5 * 60000,
   shutdownGraceMs = 20000,
   writeRetryMs = [1000, 3000],
-  progressIntervalMs = 2000,
+  progressIntervalMs = 4000,
   autoArchive = false,
   archiveEveryMs = 24 * 3600000,
 }) {
   // One slot is always left for plain rows (unless there is only one slot).
   const maxTools = Math.max(1, maxConcurrent - 1);
   const jobs = new Set();
-  const orphans = new Map(); // row -> tries: claims made here that could not be finished
-  const unwritten = new Map(); // job -> { message, tries }: results the sheet refused
+  const orphans = new Set(); // rows claimed here whose claim could not be finished
+  const toolsRows = new Map(); // row -> has tools, kept while the tools slots are full
+  let unownedRows = new Set(); // ids of own rows the last stale check found with no job
+  const unwritten = new Map(); // job -> { response } or { message } not yet in the sheet
   let stopping = false;
   let ticking = null;
   let timer = null;
@@ -100,9 +111,17 @@ function createWorker({
     return job.rowNumber;
   }
 
+  // A row with completed_at was already finished when this worker marked it
+  // processing (a late write, or rows shifting under a claim).
+  const isClosed = (row) => !!row[COL.completed] || row[COL.error] === CANCELLED_MESSAGE;
+  const closedStatus = (row) => (!row[COL.response] && row[COL.error] ? 'error' : 'done');
+
+  // A job this worker is running, or whose result it still has to write.
+  const held = (id) => [...jobs, ...unwritten.keys()].some((j) => j.id === id);
+
   // Write cells ([column, value] pairs) to the job's row, retrying transient
   // failures: a finished answer should not turn into an error over one bad call.
-  async function writeJob(job, cells) {
+  async function writeJob(job, cells, retryMs = writeRetryMs) {
     for (let attempt = 0; ; attempt++) {
       try {
         const row = await locate(job);
@@ -113,22 +132,46 @@ function createWorker({
         await write(cells.map(([col, value]) => [`${col}${row}`, value]));
         return true;
       } catch (err) {
-        if (attempt >= writeRetryMs.length) throw err;
+        if (attempt >= retryMs.length || refused(err)) throw err;
         say(`write failed for id=${job.id}, retrying: ${err.message || err}`);
-        await delay(writeRetryMs[attempt]);
+        await delay(retryMs[attempt]);
       }
     }
   }
 
-  const writeDone = (job, response) => writeJob(job, [
+  const writeDone = (job, response, retryMs) => writeJob(job, [
     ['C', 'done'], ['E', response], ['F', new Date(now()).toISOString()],
-  ]);
+  ], retryMs);
 
-  const writeError = (job, message) => writeJob(job, [
+  const writeError = (job, message, retryMs) => writeJob(job, [
     ['C', 'error'],
     ['F', new Date(now()).toISOString()],
     ['I', String(job.isolated ? guard.scrub(message, identity) : message).slice(0, MAX_ERROR_CHARS)],
-  ]);
+  ], retryMs);
+
+  // Write a job's outcome ({ response } or { message }), keeping it for later
+  // polls if the sheet cannot be reached. An answer becomes an error only if the
+  // sheet refuses it: after a timeout the row may well read done already.
+  async function settle(job, outcome, retryMs) {
+    const answered = outcome.response !== undefined;
+    try {
+      const written = answered
+        ? await writeDone(job, outcome.response, retryMs)
+        : await writeError(job, outcome.message, retryMs);
+      unwritten.delete(job);
+      if (!written) return;
+      say(answered
+        ? `row ${job.rowNumber} done (id=${job.id}, engine=${outcome.engine})`
+        : `row ${job.rowNumber} error (id=${job.id}): ${outcome.message}`);
+    } catch (err) {
+      if (answered && refused(err)) {
+        await settle(job, { message: err.message || String(err) }, retryMs);
+        return;
+      }
+      unwritten.set(job, outcome);
+      say(`could not record the result of id=${job.id}, will retry: ${err.message || err}`);
+    }
+  }
 
   // Put a claimed row back in the queue.
   const release = (job) => writeJob(job, [['C', 'pending'], ['G', '']]);
@@ -203,28 +246,28 @@ function createWorker({
   }
 
   async function runJob(job) {
+    let outcome;
     try {
       const { response, engine: used } = await execute(job);
-      if (job.abandoned) return;
-      job.writing = true;
-      if (await writeDone(job, response)) say(`row ${job.rowNumber} done (id=${job.id}, engine=${used})`);
+      outcome = { response, engine: used };
     } catch (err) {
       if (job.abandoned) return;
-      job.writing = true;
-      const message = err.message || String(err);
-      try {
-        if (stopping && !job.tools && err.interrupted) {
+      if (stopping && !job.tools && err.interrupted) {
+        job.writing = true;
+        try {
           await release(job);
           say(`row ${job.rowNumber} returned to pending (id=${job.id})`);
-          return;
+        } catch (writeErr) {
+          orphans.add(job.rowNumber);
+          say(`could not hand back id=${job.id}: ${writeErr.message || writeErr}`);
         }
-        await writeError(job, message);
-        say(`row ${job.rowNumber} error (id=${job.id}): ${message}`);
-      } catch (writeErr) {
-        say(`could not record the result of id=${job.id}: ${writeErr.message || writeErr}`);
-        unwritten.set(job, { message, tries: 0 }); // or the row stays processing for good
+        return;
       }
+      outcome = { message: err.message || String(err) };
     }
+    if (job.abandoned) return;
+    job.writing = true;
+    await settle(job, outcome);
   }
 
   const toolsRunning = () => [...jobs].filter((j) => j.tools).length;
@@ -233,7 +276,7 @@ function createWorker({
     try {
       await claim(rowNumber);
     } catch (err) {
-      orphans.set(rowNumber, 0); // the claim may have landed; hand it back later
+      orphans.add(rowNumber); // the claim may have landed; hand it back later
       throw err;
     }
   }
@@ -267,10 +310,15 @@ function createWorker({
       writing: false,
     };
 
-    // cancel() landed between the status read and the claim.
-    if (row[COL.error] === CANCELLED_MESSAGE) {
-      await writeJob(job, [['C', 'error']]);
-      say(`row ${rowNumber} was cancelled (id=${job.id})`);
+    if (isClosed(row)) {
+      await writeJob(job, [['C', closedStatus(row)]]);
+      say(`row ${rowNumber} was already ${closedStatus(row)} (id=${job.id}), not running it`);
+      return;
+    }
+    // A late write can put a running job's row back to pending. The claim has
+    // just marked it processing again; never start it twice.
+    if (held(job.id)) {
+      say(`row ${rowNumber} is already running here (id=${job.id})`);
       return;
     }
     if (flags.expiresAt && Date.parse(flags.expiresAt) < now()) {
@@ -279,6 +327,7 @@ function createWorker({
       return;
     }
     if (stopping || (job.tools && toolsRunning() >= maxTools)) {
+      if (job.tools) toolsRows.set(rowNumber, true);
       await release(job);
       return;
     }
@@ -290,62 +339,77 @@ function createWorker({
   }
 
   // Never throws: a row that cannot be handed back must not stop the polling.
+  // Nothing is given up on after a number of tries, since the laptop is often
+  // offline for longer than any sensible count.
   async function releaseOrphans() {
-    for (const [rowNumber, tries] of [...orphans]) {
+    for (const rowNumber of [...orphans]) {
       try {
         const row = await readRow(rowNumber);
-        const running = [...jobs].some((j) => j.id === row[COL.id]);
-        if (!running && row[COL.claimed] === workerId && status(row[COL.status]) === 'processing') {
-          await write([[`C${rowNumber}`, 'pending'], [`G${rowNumber}`, '']]);
-          say(`row ${rowNumber} returned to pending after a failed claim`);
+        if (row[COL.claimed] === workerId && status(row[COL.status]) === 'processing' && !held(row[COL.id])) {
+          const to = isClosed(row) ? closedStatus(row) : 'pending';
+          await write([[`C${rowNumber}`, to], ...(to === 'pending' ? [[`G${rowNumber}`, '']] : [])]);
+          say(`row ${rowNumber} set back to ${to} after a failed claim`);
         }
         orphans.delete(rowNumber);
       } catch (err) {
         say(`could not release row ${rowNumber}: ${err.message || err}`);
-        if (tries >= 4) orphans.delete(rowNumber);
-        else orphans.set(rowNumber, tries + 1);
+        // The sheet shrank past it; the stale check finds the row if it moved.
+        if (/grid limits/i.test(err.message)) orphans.delete(rowNumber);
       }
     }
   }
 
-  // Never throws, like releaseOrphans.
+  // Never throws, like releaseOrphans. One try each: the next poll is the retry.
   async function flushUnwritten() {
-    for (const [job, entry] of [...unwritten]) {
-      try {
-        await writeError(job, entry.message);
-        unwritten.delete(job);
-      } catch (err) {
-        say(`still cannot record id=${job.id}: ${err.message || err}`);
-        if (++entry.tries >= 20) unwritten.delete(job);
-      }
-    }
+    for (const [job, outcome] of [...unwritten]) await settle(job, outcome, []);
   }
 
-  // Rows left in `processing` by a worker that died. There is no claimed_at
-  // column, so age is taken from created_at, and this worker's rows are skipped.
+  // Rows left in `processing` with nothing working on them: another worker's
+  // that died, or this one's after a write that landed late or was lost. There
+  // is no claimed_at column, so age is taken from created_at. One of our own
+  // must also be seen without a job on two checks in a row, since an old row may
+  // have been claimed a moment ago.
   async function recoverStale() {
     const [statusAndCreated, claimedBy] = await sheets.valuesBatchGet(
       sheetId, [a1('C2:D'), a1('G2:G')]);
-    const stale = (s, created, owner) =>
-      status(s) === 'processing' && owner !== workerId && now() - Date.parse(created) > staleAfterMs;
+    const old = (created) => now() - Date.parse(created) > staleAfterMs;
+    const seenBefore = unownedRows;
+    const seen = new Set();
 
     for (let i = 0; i < statusAndCreated.length; i++) {
       const [s, created] = statusAndCreated[i];
-      if (!stale(s, created, (claimedBy[i] || [])[0])) continue;
+      if (status(s) !== 'processing') continue;
+      if ((claimedBy[i] || [])[0] !== workerId && !old(created)) continue;
       const row = await readRow(i + 2);
-      if (!row[COL.id] || !stale(row[COL.status], row[COL.created], row[COL.claimed])) continue;
-      const job = { id: row[COL.id], rowNumber: i + 2, isolated: rowFlags(row[COL.context]).isolated };
-      await writeError(job, STALE_MESSAGE);
-      say(`row ${job.rowNumber} was stuck in processing (id=${job.id})`);
+      const id = row[COL.id];
+      if (!id || status(row[COL.status]) !== 'processing') continue;
+      if (row[COL.claimed] === workerId) {
+        if (held(id) || orphans.has(i + 2)) continue;
+        seen.add(id);
+        if (!seenBefore.has(id)) continue;
+      } else if (!old(row[COL.created])) continue;
+
+      const job = { id, rowNumber: i + 2, isolated: rowFlags(row[COL.context]).isolated };
+      if (isClosed(row)) {
+        await writeJob(job, [['C', closedStatus(row)]]);
+        say(`row ${job.rowNumber} was already finished, restored (id=${id})`);
+      } else if (old(row[COL.created])) {
+        await writeError(job, STALE_MESSAGE);
+        say(`row ${job.rowNumber} was stuck in processing (id=${id})`);
+      }
     }
+    unownedRows = seen;
   }
 
   async function maybeArchive() {
-    if (!autoArchive || jobs.size || stopping || now() - lastArchive < archiveEveryMs) return;
+    // Rows move when archived, so not while any claim or result is outstanding.
+    if (!autoArchive || jobs.size || orphans.size || unwritten.size || stopping) return;
+    if (now() - lastArchive < archiveEveryMs) return;
     lastArchive = now();
     try {
       const result = await archive({
         sheets, sheetId, sheetName, apply: true, log: say, now, shouldStop: () => stopping,
+        maxRows: AUTO_ARCHIVE_ROWS,
       });
       say(`archive: moved ${result.moved} rows`);
     } catch (err) {
@@ -367,19 +431,23 @@ function createWorker({
     const statuses = await read('C2:C');
     const pending = [];
     statuses.forEach((r, i) => { if (status(r[0]) === 'pending') pending.push(i + 2); });
+    // Forget what is no longer waiting, or everything once a tools slot is free.
+    for (const n of toolsRows.keys()) {
+      if (toolsRunning() < maxTools || !pending.includes(n)) toolsRows.delete(n);
+    }
     if (!pending.length) return maybeArchive();
 
-    let toolsCells = null; // column J of the pending rows, read only when needed
     for (let i = 0; i < pending.length; i++) {
       if (stopping || jobs.size >= maxConcurrent) break;
       if (toolsRunning() >= maxTools) {
         // Tools slots are full: find the plain rows without claiming the rest.
-        if (!toolsCells) {
-          const rest = pending.slice(i);
-          const cells = await sheets.valuesBatchGet(sheetId, rest.map((n) => a1(`J${n}`)));
-          toolsCells = new Map(rest.map((n, k) => [n, (cells[k][0] || [])[0] || '']));
+        // Column J is read once per waiting row, not on every poll.
+        const unknown = pending.slice(i).filter((n) => !toolsRows.has(n));
+        if (unknown.length) {
+          const cells = await sheets.valuesBatchGet(sheetId, unknown.map((n) => a1(`J${n}`)));
+          unknown.forEach((n, k) => toolsRows.set(n, !!(cells[k][0] || [])[0]));
         }
-        if (toolsCells.get(pending[i])) continue;
+        if (toolsRows.get(pending[i])) continue;
       }
       await claimAndStart(pending[i]);
     }

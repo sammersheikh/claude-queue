@@ -180,8 +180,10 @@ On an M5 with 24 GB, Bonsai 2 27B decodes at roughly 13 tok/s. Fine for backgrou
 
 - **Run one worker at a time** for a given sheet. The claim step is verify-after-write, not atomic; two workers can race the same row.
 - On `SIGTERM` the worker stops claiming and waits up to `SHUTDOWN_GRACE_SEC` (20s). Unfinished plain rows return to `pending`; tool-use rows become `error` because they may have had side effects. launchd kills a job after `ExitTimeOut` (a few seconds unless set), so add `<key>ExitTimeOut</key><integer>40</integer>` to the plist.
-- A row left in `processing` by a worker that died becomes `error` once it is 15 minutes old.
-- The sheet has no TTL. `node archive.js` shows what would move to the `Archive` tab, `node archive.js --apply` moves it (worker stopped), and `AUTO_ARCHIVE=1` lets the running worker do it once a day. Only the unbroken run of finished rows older than 30 days at the top is moved, copied and verified before deletion. `status(id)` reports an archived id as `missing`.
+- A row left in `processing` by a worker that died becomes `error` once it is 15 minutes old. The running worker also settles its own rows that have no job behind them (after a lost or late write).
+- A result that cannot be written is kept and retried on every poll until the sheet is reachable.
+- To re-run a finished row by hand, clear `completed_at` as well as setting `status` to `pending`; a row with `completed_at` filled is put back to `done` or `error`, not run.
+- The sheet has no TTL. `node archive.js` shows what would move to the `Archive` tab, `node archive.js --apply` moves it (worker stopped), and `AUTO_ARCHIVE=1` lets the running worker do it once a day. Only the unbroken run of finished rows older than 30 days at the top is moved, copied and verified before deletion. An automatic run moves at most 200 rows; a manual one has no limit. `status(id)` reports an archived id as `missing`.
 - If the machine sleeps, the worker pauses. On wake it continues; nothing is lost, only delayed.
 - `claude -p` starts a fresh session per row. No conversation memory across rows unless you bake prior turns into the prompt.
 - Typical end-to-end latency is about 5-15 seconds. Not suitable for interactive chat.

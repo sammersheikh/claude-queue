@@ -31,7 +31,7 @@ function fakeSheet(queueRows = []) {
     if (i >= 0) {
       const f = failures[i];
       if (--f.times <= 0) failures.splice(i, 1);
-      throw new Error(f.message);
+      throw Object.assign(new Error(f.message), f.extra);
     }
   }
 
@@ -74,6 +74,8 @@ function fakeSheet(queueRows = []) {
           line.forEach((v, j) => { rows[r][from.col + j] = v; });
         });
       }
+      // Throwing here is a write that lands but is reported as failed.
+      if (hooks.afterUpdate) hooks.afterUpdate(data.map((d) => d.range).join(','));
     },
     async valuesAppend(_id, range, values) {
       step('append', values.map((v) => v[0]).join(','));
@@ -112,8 +114,8 @@ function fakeSheet(queueRows = []) {
       const line = tabs.Queue.rows.find((r) => r[0] === id);
       return line && Object.fromEntries(HEADER.map((h, i) => [h, line[i] === undefined ? '' : line[i]]));
     },
-    fail(op, { match = () => true, times = 1, message = `${op} failed` } = {}) {
-      failures.push({ op, match, times, message });
+    fail(op, { match = () => true, times = 1, message = `${op} failed`, ...extra } = {}) {
+      failures.push({ op, match, times, message, extra });
     },
   };
 }
