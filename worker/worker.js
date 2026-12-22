@@ -22,6 +22,7 @@ const COL = {
 
 const MAX_BACKOFF_MS = 30000;
 const MAX_ERROR_CHARS = 2000;
+const UNSTORABLE_MESSAGE = 'failed; the error text could not be stored';
 const STALE_MESSAGE = 'worker restarted before this finished';
 const EXPIRED_MESSAGE = 'expired before a worker picked it up';
 const BLOCKED_MESSAGE = 'blocked: response contained host details';
@@ -146,7 +147,7 @@ function createWorker({
   const writeError = (job, message, retryMs) => writeJob(job, [
     ['C', 'error'],
     ['F', new Date(now()).toISOString()],
-    ['I', String(job.isolated ? guard.scrub(message, identity) : message).slice(0, MAX_ERROR_CHARS)],
+    ['I', String(job.isolated ? guard.scrub(message, identity) : message).slice(0, MAX_ERROR_CHARS).toWellFormed()],
   ], retryMs);
 
   // Write a job's outcome ({ response } or { message }), keeping it for later
@@ -166,6 +167,11 @@ function createWorker({
     } catch (err) {
       if (answered && refused(err)) {
         await settle(job, { message: err.message || String(err) }, retryMs);
+        return;
+      }
+      // Never retry an error text the sheet refuses; the row must still close.
+      if (!answered && refused(err) && outcome.message !== UNSTORABLE_MESSAGE) {
+        await settle(job, { message: UNSTORABLE_MESSAGE }, retryMs);
         return;
       }
       unwritten.set(job, outcome);

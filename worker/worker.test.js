@@ -31,6 +31,10 @@ function heldEngine() {
   };
 }
 
+function failing(message) {
+  return { engine: { async run() { throw new Error(message); } } };
+}
+
 function scripted(...responses) {
   const calls = [];
   return {
@@ -437,6 +441,25 @@ test('an answer the sheet refuses becomes an error at once', async () => {
     assert.equal(sheet.row('a').error_message, refusal.message);
     assert.equal(sheet.calls.filter((c) => c.op === 'update' && c.detail.includes('!E')).length, 1);
   }
+});
+
+test('an error text cut through an emoji is stored well formed', async () => {
+  const { engine } = failing('x'.repeat(1999) + '\u{1F600}');
+  const { sheet, worker } = setup([job('a')], engine);
+  await worker.tick();
+  await worker.idle();
+  assert.equal(sheet.row('a').status, 'error');
+  assert.ok(sheet.row('a').error_message.isWellFormed());
+});
+
+test('an error text the sheet refuses is replaced, not retried', async () => {
+  const { engine } = failing('odd text');
+  const { sheet, worker } = setup([job('a')], engine);
+  sheet.fail('update', { match: (d) => d.includes('!I'), times: 1, message: 'error[api]: bad value', apiCode: 400 });
+  await worker.tick();
+  await worker.idle();
+  assert.equal(sheet.row('a').status, 'error');
+  assert.equal(sheet.row('a').error_message, 'failed; the error text could not be stored');
 });
 
 // --- rows this worker owns but is not running ---
