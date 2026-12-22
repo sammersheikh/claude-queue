@@ -54,7 +54,7 @@ function load() {
   const sleeps = [];
   vm.createContext(sandbox);
   const queue = vm.runInContext(`${SOURCE}\nClaudeQueue;`, sandbox);
-  return { queue, rows, sleeps, now: () => clock };
+  return { queue, rows, sleeps, sheet, now: () => clock };
 }
 
 test('status finds the row by id and keeps its shape', () => {
@@ -81,6 +81,7 @@ test('status sees a result written after an earlier check in the same execution'
 test('poll waits one second between checks by default', () => {
   const { queue, sleeps } = load();
   const id = queue.submit('hi');
+  sleeps.length = 0; // submit's own pause
   assert.equal(queue.poll(id, { timeoutMs: 3000 }).status, 'timeout');
   assert.deepEqual(sleeps, [1000, 1000, 1000]);
 });
@@ -119,4 +120,51 @@ test('ask leaves a timed out job queued unless expireOnTimeout is set', () => {
   assert.equal(queue.ask('b', { timeoutMs: 2000, expireOnTimeout: true }).status, 'timeout');
   assert.equal(rows[2][2], 'error');
   assert.equal(Date.parse(JSON.parse(rows[2][11]).expiresAt), before + 2000);
+});
+
+test('submit adds its row again when another caller overwrote it', () => {
+  const { queue, rows, sheet } = load();
+  const append = sheet.appendRow;
+  let calls = 0;
+  sheet.appendRow = (row) => (++calls === 1 ? append(['other', 'x', 'pending']) : append(row));
+  const id = queue.submit('hello');
+  assert.equal(calls, 2);
+  assert.equal(rows.filter((r) => r[0] === id).length, 1);
+});
+
+test('submit fails loudly when its row never lands', () => {
+  const { queue, sheet } = load();
+  sheet.appendRow = () => {};
+  assert.throws(() => queue.submit('hello'), /queue sheet is busy/);
+});
+
+// status: what the row looked like just before it was overwritten.
+function loseRow({ queue, rows, sheet }, status, opts) {
+  const append = sheet.appendRow;
+  let polls = 0;
+  let appends = 0;
+  sheet.appendRow = (row) => { appends++; append(row); };
+  const id = queue.submit('hello', opts);
+  const getDataRange = sheet.getDataRange;
+  sheet.getDataRange = () => {
+    polls++;
+    const mine = rows.find((r) => r[0] === id);
+    if (polls === 1) mine[2] = status;
+    if (polls === 2) mine.splice(0, 3, 'other', 'x', 'pending');
+    if (polls === 5 && mine) mine[2] = 'done';
+    return getDataRange();
+  };
+  return { result: queue.poll(id, { timeoutMs: 20000 }), appends };
+}
+
+test('poll adds back a row that was overwritten while waiting', () => {
+  const { result, appends } = loseRow(load(), 'pending', {});
+  assert.equal(appends, 2);
+  assert.equal(result.status, 'done');
+});
+
+test('poll does not add back a tools row that had started', () => {
+  const { result, appends } = loseRow(load(), 'processing', { tools: 'Bash(x)' });
+  assert.equal(appends, 1);
+  assert.equal(result.status, 'timeout');
 });

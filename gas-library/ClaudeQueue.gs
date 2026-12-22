@@ -25,6 +25,10 @@ const ClaudeQueue = (function () {
   const SHEET_NAME = 'Queue';
   const DEFAULT_TIMEOUT_MS = 120000;
   const DEFAULT_INTERVAL_MS = 1000;
+  const APPEND_TRIES = 6;
+
+  // Rows submitted by this execution, by id, so a lost one can be added again.
+  const submitted = {};
 
   function sheet_() {
     const id = PropertiesService.getScriptProperties().getProperty('CLAUDE_QUEUE_SHEET_ID');
@@ -63,8 +67,35 @@ const ClaudeQueue = (function () {
     return null;
   }
 
+  // appendRow is not safe across executions: two callers appending at the same
+  // moment can land on the same row, and the later write replaces the earlier
+  // one with no error. Measured in real Apps Script 2026-12-22: 2 of 20 rows lost
+  // with four light callers, about half under heavy load, with or without
+  // flush(). So look for the row after a moment, and add it again if it is gone.
+  // No lock: a lock covers one script only, and releasing it here could release
+  // one the caller holds.
+  function appendAndConfirm_(sh, row) {
+    for (let i = 0; i < APPEND_TRIES; i++) {
+      sh.appendRow(row);
+      SpreadsheetApp.flush();
+      Utilities.sleep(300 + Math.floor(Math.random() * 500));
+      if (hasId_(sh, row[0])) return;
+    }
+    throw new Error('ClaudeQueue: the queue sheet is busy, the job could not be added');
+  }
+
+  function hasId_(sh, id) {
+    SpreadsheetApp.flush(); // see readRow_
+    const ids = sh.getRange(1, 1, Math.max(sh.getLastRow(), 1), 1).getValues();
+    for (let i = ids.length - 1; i >= 1; i--) {
+      if (String(ids[i][0]) === id) return true;
+    }
+    return false;
+  }
+
   /**
-   * Append a prompt to the queue. Returns the row id.
+   * Append a prompt to the queue. Returns the row id. Takes about a second: it
+   * confirms that the row landed.
    *
    * opts:
    *   - model:   string, written to column H. Either a claude model name
@@ -96,7 +127,7 @@ const ClaudeQueue = (function () {
     const id = Utilities.getUuid();
     const now = new Date().toISOString();
     const contextJson = contextJson_(opts);
-    sheet_().appendRow([
+    const row = [
       id,
       prompt,
       'pending',
@@ -109,7 +140,9 @@ const ClaudeQueue = (function () {
       opts.tools || '',
       '',
       contextJson,
-    ]);
+    ];
+    appendAndConfirm_(sheet_(), row);
+    submitted[id] = row;
     return id;
   }
 
@@ -147,9 +180,15 @@ const ClaudeQueue = (function () {
     const timeoutMs = opts.timeoutMs || DEFAULT_TIMEOUT_MS;
     const intervalMs = opts.intervalMs || DEFAULT_INTERVAL_MS;
     const start = Date.now();
+    let started = false;
     while (Date.now() - start < timeoutMs) {
       const s = status(id);
       if (s.status === 'done' || s.status === 'error') return s;
+      if (s.status === 'processing') started = true;
+      // Another caller's append replaced the row after submit confirmed it. A
+      // tools row that had started is not added again: it may have side effects.
+      const row = submitted[id];
+      if (s.status === 'missing' && row && !(started && row[9])) appendAndConfirm_(sheet_(), row);
       Utilities.sleep(intervalMs);
     }
     return { status: 'timeout' };
