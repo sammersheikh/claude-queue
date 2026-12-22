@@ -146,7 +146,7 @@ function runClaude(prompt, model, opts) {
   const rowNumber = opts.rowNumber;
 
   return new Promise((resolve, reject) => {
-    const args = buildClaudeArgs(prompt, model, { tools, noTools: opts.noTools });
+    const args = buildClaudeArgs(prompt, model, { tools, noTools: opts.noTools, isolated: opts.isolated });
     // A tool-less row also runs from an empty folder, so even a CLI change that
     // re-enabled a tool would find nothing to read.
     const spawnOpts = { stdio: ['ignore', 'pipe', 'pipe'] };
@@ -284,7 +284,7 @@ async function runWithFallback(prompt, model, opts) {
       if (!FALLBACK_TO_CLAUDE) throw localErr;
       log(`local model failed (${localErr.message}); falling back to claude`);
       try {
-        const response = await runClaude(prompt, '', { tools: '', rowNumber: opts.rowNumber, noTools: opts.noTools });
+        const response = await runClaude(prompt, '', { tools: '', rowNumber: opts.rowNumber, noTools: opts.noTools, isolated: opts.isolated });
         return { response, engine: 'claude (local fallback)' };
       } catch (claudeErr) {
         throw combinedFailure('local', localErr, 'claude', claudeErr);
@@ -293,7 +293,7 @@ async function runWithFallback(prompt, model, opts) {
   }
 
   try {
-    const response = await runClaude(prompt, model, { tools, rowNumber: opts.rowNumber, noTools: opts.noTools });
+    const response = await runClaude(prompt, model, { tools, rowNumber: opts.rowNumber, noTools: opts.noTools, isolated: opts.isolated });
     return { response, engine: 'claude' };
   } catch (claudeErr) {
     if (!FALLBACK_FROM_CLAUDE) throw claudeErr;
@@ -316,15 +316,15 @@ async function tick() {
     const prompt = row[COL.prompt];
     const model = row[COL.model] || DEFAULT_MODEL || '';
     const tools = row[COL.tools] || '';
-    const { noTools } = rowFlags(row[COL.context]);
-    log(`claiming row ${rowNumber} (id=${id}, tools=${tools ? 'yes' : noTools ? 'disabled' : 'no'})`);
+    const { noTools, isolated } = rowFlags(row[COL.context]);
+    log(`claiming row ${rowNumber} (id=${id}, tools=${tools ? 'yes' : noTools ? 'disabled' : 'no'}${isolated ? ', isolated' : ''})`);
     const won = await claimRow(rowNumber);
     if (!won) {
       log(`row ${rowNumber} already claimed, skipping`);
       continue;
     }
     try {
-      const { response, engine } = await runWithFallback(prompt, model, { tools, rowNumber, noTools });
+      const { response, engine } = await runWithFallback(prompt, model, { tools, rowNumber, noTools, isolated });
       await writeResponse(rowNumber, response);
       log(`row ${rowNumber} done (id=${id}, engine=${engine})`);
     } catch (err) {

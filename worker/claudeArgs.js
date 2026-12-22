@@ -10,11 +10,17 @@
 //            typing into a help chat) cannot read files, run commands or reach
 //            Gmail/Slack through the host's Claude Code settings. Rows without
 //            the flag keep the old behaviour.
+// isolated - from the row's context JSON (`{"isolated": true}`). Loads no
+//            setting sources (`--setting-sources ""`), so Sammer's global
+//            CLAUDE.md, memory and personal settings never reach the model.
+//            For rows whose output goes to coworkers (Jira tickets, shared
+//            docs). Keeps subscription auth, unlike --bare. Any row type.
 function buildClaudeArgs(prompt, model, opts) {
   opts = opts || {};
   const tools = opts.tools || '';
   const args = ['-p'];
   if (model) args.push('--model', model);
+  if (opts.isolated) args.push('--setting-sources', '');
   if (tools) {
     args.push('--allowed-tools', tools);
     args.push('--permission-mode', 'bypassPermissions');
@@ -31,12 +37,15 @@ function buildClaudeArgs(prompt, model, opts) {
 // The row's context column is optional free-form JSON. Anything unparseable
 // means "no flags".
 function rowFlags(contextCell) {
-  if (!contextCell) return { noTools: false };
+  if (!contextCell) return { noTools: false, isolated: false };
   try {
     const ctx = JSON.parse(String(contextCell));
-    return { noTools: !!(ctx && ctx.noTools === true) };
+    return {
+      noTools: !!(ctx && ctx.noTools === true),
+      isolated: !!(ctx && ctx.isolated === true),
+    };
   } catch (_) {
-    return { noTools: false };
+    return { noTools: false, isolated: false };
   }
 }
 
