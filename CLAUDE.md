@@ -1,4 +1,4 @@
-# CLAUDE.md — claude-queue
+# CLAUDE.md - claude-queue
 
 ## What this is
 
@@ -25,11 +25,15 @@ Create your own spreadsheet. Put the ID only in `worker/.env` (`SHEET_ID`) and i
 
 ## Key files
 
-- `worker/worker.js` — polling loop, claim + spawn + writeback, engine routing + fallback
-- `worker/localModel.js` — HTTP client for a local OpenAI-compatible server (llama-server)
-- `worker/gws.js` — wrapper for `gws sheets` calls
-- `worker/submit.js` — CLI smoke test
-- `gas-library/ClaudeQueue.gs` — `submit` / `status` / `poll` / `ask`
+- `worker/worker.js` - polling, claims, concurrency, writeback, stale rows, shutdown (`createWorker`, requireable)
+- `worker/engine.js` - spawns `claude -p` or the local model, fallback policy
+- `worker/guard.js` - isolated rows: system prompt, neutral cwd, output guard, error scrubbing
+- `worker/archive.js` - moves old finished rows to the `Archive` tab (dry run unless `--apply`)
+- `worker/testing/fakeSheet.js` - in-memory sheet for `npm test`
+- `worker/localModel.js` - HTTP client for a local OpenAI-compatible server (llama-server)
+- `worker/gws.js` - wrapper for `gws sheets` calls
+- `worker/submit.js` - CLI smoke test
+- `gas-library/ClaudeQueue.gs` - `submit` / `status` / `poll` / `ask` / `cancel` (vendored into other projects)
 
 ## Local model engine (Bonsai 2 27B)
 
@@ -49,20 +53,25 @@ Optional second engine, so a row only errors when both engines are down. Configu
 cd worker
 cp .env.example .env   # set SHEET_ID
 npm install
-npm start              # polls every POLL_INTERVAL ms (default 3000)
+npm start              # polls every POLL_INTERVAL ms (default 2000), MAX_CONCURRENT rows (default 3)
+npm test
 ```
 
 ## Gotchas
 
 - Only one worker at a time per sheet. Two workers can race the non-atomic claim.
-- `claude -p` spin-up is ~1–3s; end-to-end is often 5–15s.
+- `claude -p` spin-up is ~1-3s; end-to-end is often 5-15s.
 - GAS web apps cap at 6 minutes. Prefer async submit + client poll over `ClaudeQueue.ask` on long prompts.
-- Sheet grows forever. Archive old rows when volume matters.
+- Callers run old copies of the library: keep columns, status values and the meaning of absent context flags.
+- Rows move when archived, so never write by a remembered row number without checking column A holds the id.
+- Poll only the status column. Sheets allows about 60 reads a minute per user.
+- Archive with `node archive.js` (dry run), `--apply` with the worker stopped, or `AUTO_ARCHIVE=1`.
+- launchd needs `ExitTimeOut` above `SHUTDOWN_GRACE_SEC` or a stop kills the worker before it hands rows back.
 - Tool-use mode uses `--permission-mode bypassPermissions`. Keep the `tools` allowlist narrow.
 
 ## Status values
 
-- `pending` — submitted
-- `processing` — claimed, `claude -p` running
-- `done` — response column set
-- `error` — error_message column set
+- `pending` - submitted
+- `processing` - claimed, `claude -p` running
+- `done` - response column set
+- `error` - error_message column set

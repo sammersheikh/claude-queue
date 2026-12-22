@@ -23,8 +23,11 @@ Not for: interactive chat, streaming UIs, or high-QPS production traffic.
 |------|-----------|
 | `worker/worker.js` | Node process that polls the sheet and runs `claude -p` |
 | `worker/submit.js` | CLI to submit a prompt and wait for the response (smoke test) |
+| `worker/engine.js` | Runs a prompt on `claude -p` or the local model |
+| `worker/guard.js` | Extra checks for isolated rows |
+| `worker/archive.js` | Moves old finished rows to the `Archive` tab |
 | `worker/gws.js` | Thin wrapper around the `gws` CLI for Sheets calls |
-| `gas-library/ClaudeQueue.gs` | Drop-in Apps Script helper: `submit` / `status` / `poll` / `ask` |
+| `gas-library/ClaudeQueue.gs` | Drop-in Apps Script helper: `submit` / `status` / `poll` / `ask` / `cancel` |
 
 ## Sheet schema
 
@@ -55,7 +58,7 @@ npm install
 npm start
 ```
 
-Leave the worker running. Default poll interval is 3 seconds.
+Leave the worker running. It polls every 2 seconds and runs up to 3 rows at once.
 
 ### Smoke test
 
@@ -85,6 +88,30 @@ if (result.status === 'error') throw new Error(result.error);
 const id = ClaudeQueue.submit(prompt);
 // return id to the client; client polls ClaudeQueue.status(id)
 ```
+
+### Waiting, giving up and expiry
+
+`status(id)` reads one row. `poll` checks every second. A job that times out stays queued unless you say otherwise:
+
+```javascript
+// The answer is useless after 60s: expire the row and cancel it on timeout.
+ClaudeQueue.ask(prompt, { timeoutMs: 60000, expireOnTimeout: true });
+ClaudeQueue.submit(prompt, { expiresAt: new Date(Date.now() + 600000) });
+ClaudeQueue.cancel(id); // only a still-pending row
+```
+
+## Row flags (column L)
+
+All opt-in; only a literal `true` counts.
+
+| Key | Effect |
+|-----|--------|
+| `noTools` | No built-in tools and no MCP servers |
+| `isolated` | No setting sources, a replacement system prompt, a neutral working folder, and the answer is checked for host details |
+| `noLocalFallback` | A claude failure errors the row instead of going to the local model |
+| `expiresAt` | ISO time; a row still pending after it is errored without running |
+
+**Isolated rows.** The CLI still puts the signed-in account's email, the working folder and the OS into the model's context, and there is no supported switch that removes the email while keeping a subscription login. The system prompt tells the model never to use them, and before writing, the worker looks for the account email, OS username, home folder and claude config folder in the answer. A match that was not already in the prompt is retried once (tool-use rows are not re-run), then the row errors with `blocked: response contained host details`. This is a literal text match: it does not catch a detail the model rewrites or encodes.
 
 ## Tool-using prompts (v2)
 
@@ -152,10 +179,12 @@ On an M5 with 24 GB, Bonsai 2 27B decodes at roughly 13 tok/s. Fine for backgrou
 ## Operational notes
 
 - **Run one worker at a time** for a given sheet. The claim step is verify-after-write, not atomic; two workers can race the same row.
-- The sheet has no TTL. Archive or delete old rows periodically.
+- On `SIGTERM` the worker stops claiming and waits up to `SHUTDOWN_GRACE_SEC` (20s). Unfinished plain rows return to `pending`; tool-use rows become `error` because they may have had side effects. launchd kills a job after `ExitTimeOut` (a few seconds unless set), so add `<key>ExitTimeOut</key><integer>40</integer>` to the plist.
+- A row left in `processing` by a worker that died becomes `error` once it is 15 minutes old.
+- The sheet has no TTL. `node archive.js` shows what would move to the `Archive` tab, `node archive.js --apply` moves it (worker stopped), and `AUTO_ARCHIVE=1` lets the running worker do it once a day. Only the unbroken run of finished rows older than 30 days at the top is moved, copied and verified before deletion. `status(id)` reports an archived id as `missing`.
 - If the machine sleeps, the worker pauses. On wake it continues; nothing is lost, only delayed.
 - `claude -p` starts a fresh session per row. No conversation memory across rows unless you bake prior turns into the prompt.
-- Typical end-to-end latency is about 5–15 seconds. Not suitable for interactive chat.
+- Typical end-to-end latency is about 5-15 seconds. Not suitable for interactive chat.
 
 ## Environment variables
 
@@ -165,7 +194,7 @@ See `worker/.env.example`. Required:
 |----------|-------------|
 | `SHEET_ID` | Google Spreadsheet ID of the queue |
 
-Optional: `SHEET_NAME` (default `Queue`), `POLL_INTERVAL` (ms), `DEFAULT_MODEL`, `CLAUDE_TIMEOUT_SEC`, `GWS_BIN`.
+Optional: `SHEET_NAME` (default `Queue`), `POLL_INTERVAL` (ms), `MAX_CONCURRENT`, `SHUTDOWN_GRACE_SEC`, `AUTO_ARCHIVE`, `HOST_EMAIL`, `DEFAULT_MODEL`, `CLAUDE_TIMEOUT_SEC`, `GWS_BIN`.
 
 Local model: `LOCAL_MODEL_ENABLED`, `LOCAL_MODEL_URL`, `LOCAL_MODEL_NAME`, `LOCAL_MODEL_TIMEOUT_SEC`, `LOCAL_MODEL_MAX_TOKENS`, `LOCAL_MODEL_REASONING_BUDGET`, `LOCAL_FALLBACK_FROM_CLAUDE`, `LOCAL_FALLBACK_TO_CLAUDE`. See `.env.example` for the full list and defaults.
 
