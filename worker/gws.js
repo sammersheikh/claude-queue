@@ -8,6 +8,13 @@ const GWS_BIN = process.env.GWS_BIN || 'gws';
 // throttling, gws retries with backoff and can hang for the full timeout. The
 // poll loop is single-flight, so one hung read freezes the whole worker. Fail
 // fast and let the next tick retry instead of blocking for 30s.
+// Error text names the call but never the request body: a timed out write would
+// otherwise copy a whole response (or prompt) into the log or the row's error.
+function describeCall(args) {
+  const body = args.indexOf('--json');
+  return (body < 0 ? args : args.slice(0, body)).join(' ');
+}
+
 function runGws(args, { timeoutMs = 10000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(GWS_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -19,7 +26,7 @@ function runGws(args, { timeoutMs = 10000 } = {}) {
     let stderr = '';
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
-      reject(new Error(`gws ${args.join(' ')} timed out after ${timeoutMs}ms`));
+      reject(new Error(`gws ${describeCall(args)} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     child.stdout.on('data', (d) => (stdout += d));
     child.stderr.on('data', (d) => (stderr += d));
@@ -41,25 +48,55 @@ function runGws(args, { timeoutMs = 10000 } = {}) {
   });
 }
 
-async function valuesGet(spreadsheetId, range) {
+async function valuesGet(spreadsheetId, range, { timeoutMs, params } = {}) {
   const res = await runGws([
     'sheets', 'spreadsheets', 'values', 'get',
-    '--params', JSON.stringify({ spreadsheetId, range }),
+    '--params', JSON.stringify({ spreadsheetId, range, ...params }),
     '--format', 'json',
-  ]);
+  ], { timeoutMs });
   return res.values || [];
 }
 
-async function valuesBatchUpdate(spreadsheetId, data) {
+// Several ranges in one call. Returns one values array per range, in order.
+async function valuesBatchGet(spreadsheetId, ranges, { timeoutMs } = {}) {
+  const res = await runGws([
+    'sheets', 'spreadsheets', 'values', 'batchGet',
+    '--params', JSON.stringify({ spreadsheetId, ranges }),
+    '--format', 'json',
+  ], { timeoutMs });
+  return ranges.map((_, i) => ((res.valueRanges || [])[i] || {}).values || []);
+}
+
+// Tab properties: [{ sheetId, title, gridProperties: { rowCount, columnCount } }].
+async function sheetProperties(spreadsheetId) {
+  const res = await runGws([
+    'sheets', 'spreadsheets', 'get',
+    '--params', JSON.stringify({ spreadsheetId, fields: 'sheets.properties' }),
+    '--format', 'json',
+  ], { timeoutMs: 30000 });
+  return (res.sheets || []).map((s) => s.properties);
+}
+
+// Structural changes (add a tab, delete rows).
+async function batchUpdate(spreadsheetId, requests) {
+  return runGws([
+    'sheets', 'spreadsheets', 'batchUpdate',
+    '--params', JSON.stringify({ spreadsheetId }),
+    '--json', JSON.stringify({ requests }),
+    '--format', 'json',
+  ], { timeoutMs: 60000 });
+}
+
+async function valuesBatchUpdate(spreadsheetId, data, { timeoutMs } = {}) {
   return runGws([
     'sheets', 'spreadsheets', 'values', 'batchUpdate',
     '--params', JSON.stringify({ spreadsheetId }),
     '--json', JSON.stringify({ valueInputOption: 'RAW', data }),
     '--format', 'json',
-  ]);
+  ], { timeoutMs });
 }
 
-async function valuesAppend(spreadsheetId, range, values) {
+async function valuesAppend(spreadsheetId, range, values, { timeoutMs } = {}) {
   return runGws([
     'sheets', 'spreadsheets', 'values', 'append',
     '--params', JSON.stringify({
@@ -70,7 +107,10 @@ async function valuesAppend(spreadsheetId, range, values) {
     }),
     '--json', JSON.stringify({ values }),
     '--format', 'json',
-  ]);
+  ], { timeoutMs });
 }
 
-module.exports = { runGws, valuesGet, valuesBatchUpdate, valuesAppend };
+module.exports = {
+  runGws, describeCall, valuesGet, valuesBatchGet, valuesBatchUpdate, valuesAppend,
+  sheetProperties, batchUpdate,
+};
