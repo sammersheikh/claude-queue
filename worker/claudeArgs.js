@@ -74,7 +74,8 @@ function buildClaudeArgs(prompt, model, opts) {
   if (opts.image) {
     args.push('--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose');
   } else {
-    args.push(prompt);
+    // `--` so a prompt that starts with "-" is not read as an option.
+    args.push('--', prompt);
   }
   return args;
 }

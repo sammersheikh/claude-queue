@@ -77,7 +77,7 @@ test('an isolated run replaces the system prompt and runs from a neutral folder'
 
 test('a plain run is unchanged', async () => {
   const { args, spawnOpts } = await spawned({});
-  assert.deepEqual(args, ['-p', '--model', 'haiku', 'p']);
+  assert.deepEqual(args, ['-p', '--model', 'haiku', '--', 'p']);
   assert.equal(spawnOpts.cwd, undefined);
 });
 
