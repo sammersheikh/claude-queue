@@ -77,8 +77,8 @@ test('an isolated run replaces the system prompt and runs from a neutral folder'
 
 test('a plain run has no tools and starts in the empty folder', async () => {
   const { args, spawnOpts } = await spawned({});
-  assert.deepEqual(args.slice(args.indexOf('--tools')),
-    ['--tools', '', '--strict-mcp-config', '--no-session-persistence', '--', 'p']);
+  assert.deepEqual(args.slice(args.indexOf('--no-session-persistence')),
+    ['--no-session-persistence', '--tools', '', '--strict-mcp-config', '--', 'p']);
   assert.match(spawnOpts.cwd, /claude-queue-notools$/);
 });
 

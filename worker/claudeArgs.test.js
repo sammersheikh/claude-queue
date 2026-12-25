@@ -6,7 +6,7 @@ const { PLAIN_STYLE_PROMPT, buildClaudeArgs, imageInput, rowFlags } = require('.
 test('plain row gets no tools, MCP servers or host settings, and saves nothing', () => {
   assert.deepStrictEqual(buildClaudeArgs('hi', 'haiku', {}),
     ['-p', '--model', 'haiku', '--setting-sources', '', '--append-system-prompt', PLAIN_STYLE_PROMPT,
-      '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--', 'hi']);
+      '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--', 'hi']);
 });
 
 test('only a literal fullSettings gives a row without tools the host settings', () => {
@@ -22,9 +22,10 @@ test('fullSettings does not undo noTools, and an isolated row loads no settings'
   assert.ok(buildClaudeArgs('hi', '', { isolated: true, fullSettings: true }).includes('--setting-sources'));
 });
 
-test('noTools row disables tools and MCP servers, prompt stays last', () => {
+test('noTools row also loads no host settings, prompt stays last', () => {
   assert.deepStrictEqual(buildClaudeArgs('hi', 'haiku', { noTools: true }),
-    ['-p', '--model', 'haiku', '--tools', '', '--strict-mcp-config', '--', 'hi']);
+    ['-p', '--model', 'haiku', '--setting-sources', '', '--append-system-prompt', PLAIN_STYLE_PROMPT,
+      '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--', 'hi']);
 });
 
 test('a tools allowlist wins over noTools', () => {
@@ -53,7 +54,7 @@ test('rowFlags reads only a literal true', () => {
 
 test('isolated row loads no setting sources, prompt stays last', () => {
   assert.deepStrictEqual(buildClaudeArgs('hi', 'sonnet', { noTools: true, isolated: true }),
-    ['-p', '--model', 'sonnet', '--setting-sources', '', '--tools', '', '--strict-mcp-config', '--', 'hi']);
+    ['-p', '--model', 'sonnet', '--setting-sources', '', '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--', 'hi']);
   const t = buildClaudeArgs('hi', '', { tools: 'Bash(ls:*)', isolated: true });
   assert.ok(t.includes('--setting-sources'));
   assert.strictEqual(t[t.length - 1], 'hi');
@@ -62,7 +63,8 @@ test('isolated row loads no setting sources, prompt stays last', () => {
 test('an image row has no tools and takes its prompt on stdin', () => {
   const stream = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
   assert.deepStrictEqual(buildClaudeArgs('hi', 'sonnet', { image: {} }),
-    ['-p', '--model', 'sonnet', '--tools', '', '--strict-mcp-config', ...stream]);
+    ['-p', '--model', 'sonnet', '--setting-sources', '', '--append-system-prompt', PLAIN_STYLE_PROMPT,
+      '--no-session-persistence', '--tools', '', '--strict-mcp-config', ...stream]);
   assert.deepStrictEqual(
     buildClaudeArgs('hi', 'sonnet', { image: {}, isolated: true, systemPrompt: 'S', tools: 'Bash' }),
     ['-p', '--model', 'sonnet', '--setting-sources', '', '--system-prompt', 'S',

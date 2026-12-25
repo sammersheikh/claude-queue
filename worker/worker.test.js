@@ -287,6 +287,15 @@ test('an isolated tools row is blocked without running again', async () => {
   assert.equal(sheet.row('a').status, 'error');
 });
 
+test('a tools cell of only spaces counts as no tools', async () => {
+  const seen = [];
+  const engine = { async run(prompt, model, opts) { seen.push(opts.tools); return { response: 'ok', engine: 'claude' }; } };
+  const { worker } = setup([job('a', { tools: '  ' })], engine);
+  await worker.tick();
+  await worker.idle();
+  assert.deepEqual(seen, ['']);
+});
+
 test('error and progress text of isolated rows carry no paths or emails', async () => {
   const engine = {
     async run(prompt, model, opts) {

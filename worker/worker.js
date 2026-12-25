@@ -395,7 +395,7 @@ function createWorker({
       rowNumber,
       prompt: row[COL.prompt] || '',
       model: row[COL.model] || defaultModel,
-      tools: row[COL.tools] || '',
+      tools: String(row[COL.tools] || '').trim(), // a blank allowlist would allow everything
       noTools: flags.noTools,
       isolated: flags.isolated,
       fullSettings: !!flags.fullSettings,
