@@ -15,6 +15,10 @@ function describeCall(args) {
   return (body < 0 ? args : args.slice(0, body)).join(' ');
 }
 
+// gws prints this to stderr ahead of the real error. Left in, it is the only
+// line of a failed call that the log or a row's error shows.
+const BANNER_RE = /^Using keyring backend: .*(\r?\n|$)/gm;
+
 // cwd: gws only writes a download inside its working folder.
 // children: a Set that holds a kill handle while the call runs (shutdown).
 function runGws(args, { timeoutMs = 10000, cwd, children } = {}) {
@@ -56,12 +60,15 @@ function runGws(args, { timeoutMs = 10000, cwd, children } = {}) {
     child.on('close', (code) => {
       finished();
       if (code !== 0) {
-        const error = new Error(stderr.trim() || `gws exited ${code}`);
+        let apiError = {};
         try {
-          error.apiCode = JSON.parse(stdout).error.code; // e.g. 400, 429, 503
+          apiError = JSON.parse(stdout).error || {};
         } catch (e) {
           // not an API error
         }
+        const said = stderr.replace(BANNER_RE, '').trim();
+        const error = new Error(said || apiError.message || `gws exited ${code}`);
+        error.apiCode = apiError.code; // e.g. 400, 429, 503
         return reject(error);
       }
       try {

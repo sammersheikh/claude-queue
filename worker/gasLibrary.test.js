@@ -67,6 +67,54 @@ test('status finds the row by id and keeps its shape', () => {
   assert.deepEqual({ ...queue.status('nope') }, { status: 'missing' });
 });
 
+test('status loads column A and its own row, never the whole sheet', () => {
+  const { queue, rows, sheet } = load();
+  queue.submit('one');
+  queue.submit('two');
+  const id = queue.submit('three');
+  rows[3][2] = 'done';
+  rows[3][4] = 'answer';
+  const reads = [];
+  const getRange = sheet.getRange;
+  sheet.getRange = (r, c, nr = 1, nc = 1) => { reads.push([r, c, nr, nc]); return getRange(r, c, nr, nc); };
+  sheet.getDataRange = () => { throw new Error('read the whole sheet'); };
+  assert.equal(queue.status(id).response, 'answer');
+  assert.deepEqual(reads, [[1, 1, 4, 1], [4, 1, 1, 12]]);
+});
+
+test('status still finds a row that moved between finding and reading it', () => {
+  const { queue, rows, sheet } = load();
+  queue.submit('old');
+  const id = queue.submit('mine');
+  const getRange = sheet.getRange;
+  sheet.getRange = (r, c, nr, nc) => {
+    if (nc === 12 && rows.length === 3) rows.splice(1, 1); // the row above is archived
+    return getRange(r, c, nr, nc);
+  };
+  assert.equal(queue.status(id).row, 2);
+});
+
+// The real getRange throws outside the grid, which shrinks when rows are archived and it has no spare rows.
+function outsideGridThrows(sheet, rows, beforeRead) {
+  const getRange = sheet.getRange;
+  sheet.getRange = (r, c, nr = 1, nc = 1) => {
+    beforeRead(nc);
+    if (r + nr - 1 > rows.length) throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
+    return getRange(r, c, nr, nc);
+  };
+}
+
+for (const [when, columns] of [['before its row is read', 12], ['before column A is read', 1]]) {
+  test(`status does not throw when rows are archived ${when}`, () => {
+    const { queue, rows, sheet } = load();
+    queue.submit('old');
+    queue.submit('older');
+    const id = queue.submit('mine');
+    outsideGridThrows(sheet, rows, (nc) => { if (nc === columns && rows.length === 4) rows.splice(1, 2); });
+    assert.equal(queue.status(id).row, 2);
+  });
+}
+
 test('status sees a result written after an earlier check in the same execution', () => {
   const { queue, rows } = load();
   const id = queue.submit('hi');
@@ -145,14 +193,16 @@ function loseRow({ queue, rows, sheet }, status, opts) {
   let appends = 0;
   sheet.appendRow = (row) => { appends++; append(row); };
   const id = queue.submit('hello', opts);
-  const getDataRange = sheet.getDataRange;
-  sheet.getDataRange = () => {
-    polls++;
-    const mine = rows.find((r) => r[0] === id);
-    if (polls === 1) mine[2] = status;
-    if (polls === 2) mine.splice(0, 3, 'other', 'x', 'pending');
-    if (polls === 5 && mine) mine[2] = 'done';
-    return getDataRange();
+  const getRange = sheet.getRange;
+  sheet.getRange = (r, c, nr, nc) => {
+    if (r === 1 && c === 1 && nc === 1) {
+      polls++;
+      const mine = rows.find((x) => x[0] === id);
+      if (polls === 1) mine[2] = status;
+      if (polls === 2) mine.splice(0, 3, 'other', 'x', 'pending');
+      if (polls === 5 && mine) mine[2] = 'done';
+    }
+    return getRange(r, c, nr, nc);
   };
   return { result: queue.poll(id, { timeoutMs: 20000 }), appends };
 }

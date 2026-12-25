@@ -23,6 +23,7 @@
 
 const ClaudeQueue = (function () {
   const SHEET_NAME = 'Queue';
+  const COLUMN_COUNT = 12; // A..L
   const DEFAULT_TIMEOUT_MS = 120000;
   const DEFAULT_INTERVAL_MS = 1000;
   const APPEND_TRIES = 6;
@@ -53,12 +54,39 @@ const ClaudeQueue = (function () {
     return context ? JSON.stringify(context) : '';
   }
 
-  // { row, values } for the id, or null.
+  // Values from column A, or null if the sheet no longer reaches that far: rows
+  // can be archived between two reads, and getRange throws outside the grid.
+  function readOrNull_(sh, row, numRows, numColumns) {
+    try {
+      return sh.getRange(row, 1, numRows, numColumns).getValues();
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Row number of the job with this id, or 0. Reads column A only, so the
+  // multi-KB prompt and response cells of other rows are never loaded.
   // flush() first is required: Apps Script caches sheet reads for the whole
   // execution, so without it a poll loop keeps seeing 'pending' long after the
   // worker answered. Measured in real Apps Script 2026-12-22: 28 reads without
   // flush never saw the result; with flush it appeared on the next read.
+  function findRow_(sh, id) {
+    SpreadsheetApp.flush();
+    const ids = readOrNull_(sh, 1, Math.max(sh.getLastRow(), 1), 1) || sh.getDataRange().getValues();
+    for (let i = ids.length - 1; i >= 1; i--) {
+      if (String(ids[i][0]) === String(id)) return i + 1;
+    }
+    return 0;
+  }
+
+  // { row, values } for the id, or null.
   function readRow_(sh, id) {
+    const row = findRow_(sh, id);
+    if (!row) return null;
+    const read = readOrNull_(sh, row, 1, COLUMN_COUNT);
+    if (read && String(read[0][0]) === String(id)) return { row: row, values: read[0] };
+    // Rows moved between the two reads (archiving). One full read is a single
+    // snapshot, so a job that is there is never reported missing.
     SpreadsheetApp.flush();
     const data = sh.getDataRange().getValues();
     for (let i = data.length - 1; i >= 1; i--) {
@@ -79,18 +107,9 @@ const ClaudeQueue = (function () {
       sh.appendRow(row);
       SpreadsheetApp.flush();
       Utilities.sleep(300 + Math.floor(Math.random() * 500));
-      if (hasId_(sh, row[0])) return;
+      if (findRow_(sh, row[0])) return;
     }
     throw new Error('ClaudeQueue: the queue sheet is busy, the job could not be added');
-  }
-
-  function hasId_(sh, id) {
-    SpreadsheetApp.flush(); // see readRow_
-    const ids = sh.getRange(1, 1, Math.max(sh.getLastRow(), 1), 1).getValues();
-    for (let i = ids.length - 1; i >= 1; i--) {
-      if (String(ids[i][0]) === id) return true;
-    }
-    return false;
   }
 
   /**
@@ -116,6 +135,9 @@ const ClaudeQueue = (function () {
    *                noTools          no built-in tools, no MCP servers
    *                isolated         no personal settings, neutral folder, and
    *                                 the answer is checked for host details
+   *                fullSettings     a row without tools runs with the host
+   *                                 user's own settings and tools (default:
+   *                                 none of them)
    *                noLocalFallback  if claude fails the row errors; it is
    *                                 never retried on the local model
    *   - expiresAt: Date or ISO string, stored as context.expiresAt. A row still

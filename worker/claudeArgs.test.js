@@ -1,15 +1,31 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { buildClaudeArgs, imageInput, rowFlags } = require('./claudeArgs');
+const { PLAIN_STYLE_PROMPT, buildClaudeArgs, imageInput, rowFlags } = require('./claudeArgs');
 
-test('plain row keeps the old argument list', () => {
-  assert.deepStrictEqual(buildClaudeArgs('hi', 'haiku', {}), ['-p', '--model', 'haiku', 'hi']);
+test('plain row gets no tools, MCP servers or host settings, and saves nothing', () => {
+  assert.deepStrictEqual(buildClaudeArgs('hi', 'haiku', {}),
+    ['-p', '--model', 'haiku', '--setting-sources', '', '--append-system-prompt', PLAIN_STYLE_PROMPT,
+      '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--', 'hi']);
 });
 
-test('noTools row disables tools and MCP servers, prompt stays last', () => {
+test('only a literal fullSettings gives a row without tools the host settings', () => {
+  assert.deepStrictEqual(buildClaudeArgs('hi', 'haiku', { fullSettings: true }), ['-p', '--model', 'haiku', '--', 'hi']);
+  assert.strictEqual(rowFlags('{"fullSettings":true}').fullSettings, true);
+  for (const c of ['', 'not json', '{"fullSettings":"yes"}', '{"fullSettings":1}']) {
+    assert.ok(!('fullSettings' in rowFlags(c)));
+  }
+});
+
+test('fullSettings does not undo noTools, and an isolated row loads no settings', () => {
+  assert.ok(buildClaudeArgs('hi', '', { noTools: true, fullSettings: true }).includes('--strict-mcp-config'));
+  assert.ok(buildClaudeArgs('hi', '', { isolated: true, fullSettings: true }).includes('--setting-sources'));
+});
+
+test('noTools row also loads no host settings, prompt stays last', () => {
   assert.deepStrictEqual(buildClaudeArgs('hi', 'haiku', { noTools: true }),
-    ['-p', '--model', 'haiku', '--tools', '', '--strict-mcp-config', 'hi']);
+    ['-p', '--model', 'haiku', '--setting-sources', '', '--append-system-prompt', PLAIN_STYLE_PROMPT,
+      '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--', 'hi']);
 });
 
 test('a tools allowlist wins over noTools', () => {
@@ -17,6 +33,14 @@ test('a tools allowlist wins over noTools', () => {
   assert.ok(a.includes('--allowed-tools'));
   assert.ok(!a.includes('--strict-mcp-config'));
   assert.strictEqual(a[a.length - 1], 'hi');
+});
+
+test('a prompt that starts with a dash comes after --, so it is not read as an option', () => {
+  for (const prompt of ['- summarize this list', '--- heading', '--help']) {
+    for (const opts of [{}, { noTools: true }, { isolated: true }, { tools: 'Bash(ls:*)' }]) {
+      assert.deepStrictEqual(buildClaudeArgs(prompt, 'haiku', opts).slice(-2), ['--', prompt]);
+    }
+  }
 });
 
 test('rowFlags reads only a literal true', () => {
@@ -30,7 +54,7 @@ test('rowFlags reads only a literal true', () => {
 
 test('isolated row loads no setting sources, prompt stays last', () => {
   assert.deepStrictEqual(buildClaudeArgs('hi', 'sonnet', { noTools: true, isolated: true }),
-    ['-p', '--model', 'sonnet', '--setting-sources', '', '--tools', '', '--strict-mcp-config', 'hi']);
+    ['-p', '--model', 'sonnet', '--setting-sources', '', '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--', 'hi']);
   const t = buildClaudeArgs('hi', '', { tools: 'Bash(ls:*)', isolated: true });
   assert.ok(t.includes('--setting-sources'));
   assert.strictEqual(t[t.length - 1], 'hi');
@@ -39,11 +63,12 @@ test('isolated row loads no setting sources, prompt stays last', () => {
 test('an image row has no tools and takes its prompt on stdin', () => {
   const stream = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
   assert.deepStrictEqual(buildClaudeArgs('hi', 'sonnet', { image: {} }),
-    ['-p', '--model', 'sonnet', '--tools', '', '--strict-mcp-config', ...stream]);
+    ['-p', '--model', 'sonnet', '--setting-sources', '', '--append-system-prompt', PLAIN_STYLE_PROMPT,
+      '--no-session-persistence', '--tools', '', '--strict-mcp-config', ...stream]);
   assert.deepStrictEqual(
     buildClaudeArgs('hi', 'sonnet', { image: {}, isolated: true, systemPrompt: 'S', tools: 'Bash' }),
     ['-p', '--model', 'sonnet', '--setting-sources', '', '--system-prompt', 'S',
-      '--tools', '', '--strict-mcp-config', ...stream]);
+      '--no-session-persistence', '--tools', '', '--strict-mcp-config', ...stream]);
 });
 
 test('the stdin line carries the picture, then the prompt', () => {

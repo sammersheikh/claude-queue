@@ -10,8 +10,12 @@ const { TOOLSET_SYSTEM_PROMPT } = require('./guard');
 //            when tools is empty: disables every built-in tool and ignores the
 //            user's MCP servers, so a row built from untrusted text (a coworker
 //            typing into a help chat) cannot read files, run commands or reach
-//            Gmail/Slack through the host's Claude Code settings. Rows without
-//            the flag keep the old behaviour.
+//            Gmail/Slack through the host's Claude Code settings.
+// fullSettings - `{"fullSettings": true}`: a row without tools runs with the
+//            host user's own Claude Code settings, tools and MCP servers. Without
+//            it, a row that names no tools or toolset is plain: no tools, no MCP
+//            servers, no setting sources and no saved transcript. Its text
+//            often comes from outside, so access has to be asked for.
 // isolated - from the row's context JSON (`{"isolated": true}`). Loads no
 //            setting sources (`--setting-sources ""`), so Sammer's global
 //            CLAUDE.md, memory and personal settings never reach the model.
@@ -50,6 +54,10 @@ function buildToolsetArgs(prompt, model, toolset) {
   return args;
 }
 
+// Plain rows no longer load the host's CLAUDE.md, so its writing rules are
+// repeated here for text that goes on to people.
+const PLAIN_STYLE_PROMPT = 'Unless the prompt asks for something else: no emojis, no em-dashes and no en-dashes.';
+
 function buildClaudeArgs(prompt, model, opts) {
   opts = opts || {};
   const tools = opts.image ? '' : opts.tools || '';
@@ -67,14 +75,25 @@ function buildClaudeArgs(prompt, model, opts) {
     args.push('--permission-mode', 'bypassPermissions');
     args.push('--output-format', 'stream-json');
     args.push('--verbose');
-  } else if (opts.noTools || opts.image) {
-    args.push('--tools', '');
-    args.push('--strict-mcp-config');
+  } else {
+    if (!opts.fullSettings) {
+      if (!opts.isolated) {
+        args.push('--setting-sources', '');
+        args.push('--append-system-prompt', PLAIN_STYLE_PROMPT);
+      }
+      args.push('--no-session-persistence');
+    }
+    // noTools and pictures keep tools off even with fullSettings.
+    if (opts.noTools || opts.image || !opts.fullSettings) {
+      args.push('--tools', '');
+      args.push('--strict-mcp-config');
+    }
   }
   if (opts.image) {
     args.push('--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose');
   } else {
-    args.push(prompt);
+    // `--` so a prompt that starts with "-" is not read as an option.
+    args.push('--', prompt);
   }
   return args;
 }
@@ -107,6 +126,7 @@ function rowFlags(contextCell) {
     if (!ctx) return flags;
     flags.noTools = ctx.noTools === true;
     flags.isolated = ctx.isolated === true;
+    if (ctx.fullSettings === true) flags.fullSettings = true;
     if (ctx.noLocalFallback === true) flags.noLocalFallback = true;
     if (typeof ctx.expiresAt === 'string') flags.expiresAt = ctx.expiresAt;
     if (ctx.toolset !== undefined && ctx.toolset !== null && ctx.toolset !== '') {
@@ -120,4 +140,4 @@ function rowFlags(contextCell) {
   return flags;
 }
 
-module.exports = { buildClaudeArgs, imageInput, rowFlags };
+module.exports = { PLAIN_STYLE_PROMPT, buildClaudeArgs, imageInput, rowFlags };
