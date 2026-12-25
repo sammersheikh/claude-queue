@@ -68,7 +68,7 @@ test('an image row has no tools and takes its prompt on stdin', () => {
   assert.deepStrictEqual(
     buildClaudeArgs('hi', 'sonnet', { image: {}, isolated: true, systemPrompt: 'S', tools: 'Bash' }),
     ['-p', '--model', 'sonnet', '--setting-sources', '', '--system-prompt', 'S',
-      '--tools', '', '--strict-mcp-config', ...stream]);
+      '--no-session-persistence', '--tools', '', '--strict-mcp-config', ...stream]);
 });
 
 test('the stdin line carries the picture, then the prompt', () => {
