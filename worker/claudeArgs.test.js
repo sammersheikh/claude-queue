@@ -1,10 +1,25 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { buildClaudeArgs, imageInput, rowFlags } = require('./claudeArgs');
+const { PLAIN_STYLE_PROMPT, buildClaudeArgs, imageInput, rowFlags } = require('./claudeArgs');
 
-test('plain row keeps the old argument list', () => {
-  assert.deepStrictEqual(buildClaudeArgs('hi', 'haiku', {}), ['-p', '--model', 'haiku', '--', 'hi']);
+test('plain row gets no tools, MCP servers or host settings, and saves nothing', () => {
+  assert.deepStrictEqual(buildClaudeArgs('hi', 'haiku', {}),
+    ['-p', '--model', 'haiku', '--setting-sources', '', '--append-system-prompt', PLAIN_STYLE_PROMPT,
+      '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--', 'hi']);
+});
+
+test('only a literal fullSettings gives a row without tools the host settings', () => {
+  assert.deepStrictEqual(buildClaudeArgs('hi', 'haiku', { fullSettings: true }), ['-p', '--model', 'haiku', '--', 'hi']);
+  assert.strictEqual(rowFlags('{"fullSettings":true}').fullSettings, true);
+  for (const c of ['', 'not json', '{"fullSettings":"yes"}', '{"fullSettings":1}']) {
+    assert.ok(!('fullSettings' in rowFlags(c)));
+  }
+});
+
+test('fullSettings does not undo noTools, and an isolated row loads no settings', () => {
+  assert.ok(buildClaudeArgs('hi', '', { noTools: true, fullSettings: true }).includes('--strict-mcp-config'));
+  assert.ok(buildClaudeArgs('hi', '', { isolated: true, fullSettings: true }).includes('--setting-sources'));
 });
 
 test('noTools row disables tools and MCP servers, prompt stays last', () => {

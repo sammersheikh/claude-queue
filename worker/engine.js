@@ -28,6 +28,7 @@ function runClaude(prompt, model, opts, { timeoutMs, spawnFn = spawn }) {
       tools,
       noTools: opts.noTools,
       isolated: opts.isolated,
+      fullSettings: opts.fullSettings,
       image,
       systemPrompt: opts.isolated ? ISOLATED_SYSTEM_PROMPT : '',
     });
@@ -36,7 +37,7 @@ function runClaude(prompt, model, opts, { timeoutMs, spawnFn = spawn }) {
     // from a folder whose path names nobody.
     const spawnOpts = { stdio: [image ? 'pipe' : 'ignore', 'pipe', 'pipe'] };
     if (opts.isolated) spawnOpts.cwd = isolatedDir();
-    else if (!tools && (opts.noTools || image)) spawnOpts.cwd = noToolsDir();
+    else if (!tools && (opts.noTools || image || !opts.fullSettings)) spawnOpts.cwd = noToolsDir();
 
     const child = spawnFn('claude', args, spawnOpts);
     if (opts.children) opts.children.add(child);

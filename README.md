@@ -109,6 +109,7 @@ All opt-in. The switches count only as a literal `true`.
 |-----|--------|
 | `noTools` | No built-in tools and no MCP servers |
 | `isolated` | No setting sources, a replacement system prompt, a neutral working folder, and the answer is checked for host details |
+| `fullSettings` | A row without `tools` runs with the host user's own Claude Code settings, tools and MCP servers. Without it such a row gets none of them. Never set it on text from outside |
 | `noLocalFallback` | A claude failure errors the row instead of going to the local model |
 | `expiresAt` | ISO time; a row still pending after it is errored without running |
 | `imageFileId` | Drive file id of a picture the prompt is about (see Picture rows) |

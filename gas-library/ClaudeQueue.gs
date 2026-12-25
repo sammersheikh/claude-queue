@@ -135,6 +135,9 @@ const ClaudeQueue = (function () {
    *                noTools          no built-in tools, no MCP servers
    *                isolated         no personal settings, neutral folder, and
    *                                 the answer is checked for host details
+   *                fullSettings     a row without tools runs with the host
+   *                                 user's own settings and tools (default:
+   *                                 none of them)
    *                noLocalFallback  if claude fails the row errors; it is
    *                                 never retried on the local model
    *   - expiresAt: Date or ISO string, stored as context.expiresAt. A row still

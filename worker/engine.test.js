@@ -75,8 +75,15 @@ test('an isolated run replaces the system prompt and runs from a neutral folder'
   }
 });
 
-test('a plain run is unchanged', async () => {
+test('a plain run has no tools and starts in the empty folder', async () => {
   const { args, spawnOpts } = await spawned({});
+  assert.deepEqual(args.slice(args.indexOf('--tools')),
+    ['--tools', '', '--strict-mcp-config', '--no-session-persistence', '--', 'p']);
+  assert.match(spawnOpts.cwd, /claude-queue-notools$/);
+});
+
+test('a fullSettings run keeps the host setup', async () => {
+  const { args, spawnOpts } = await spawned({ fullSettings: true });
   assert.deepEqual(args, ['-p', '--model', 'haiku', '--', 'p']);
   assert.equal(spawnOpts.cwd, undefined);
 });

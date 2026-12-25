@@ -311,6 +311,7 @@ function createWorker({
       tools: job.tools,
       noTools: job.noTools || !!image,
       isolated: job.isolated,
+      fullSettings: job.fullSettings,
       noLocalFallback: job.noLocalFallback,
       toolset,
       image,
@@ -397,6 +398,7 @@ function createWorker({
       tools: row[COL.tools] || '',
       noTools: flags.noTools,
       isolated: flags.isolated,
+      fullSettings: !!flags.fullSettings,
       noLocalFallback: !!flags.noLocalFallback,
       children: new Set(),
       abandoned: false,
@@ -439,7 +441,7 @@ function createWorker({
 
     const pictured = job.imageFileId !== undefined;
     say(`claimed row ${rowNumber} (id=${job.id}, ` +
-        `tools=${job.tools ? 'yes' : job.noTools || pictured ? 'disabled' : 'no'}` +
+        `tools=${job.tools ? 'yes' : job.noTools || pictured || !job.fullSettings ? 'disabled' : 'no'}` +
         `${job.isolated ? ', isolated' : ''}${pictured ? ', image' : ''}${job.toolset ? `, toolset=${job.toolset}` : ''})`);
     jobs.add(job);
     job.promise = runJob(job).finally(() => jobs.delete(job));
