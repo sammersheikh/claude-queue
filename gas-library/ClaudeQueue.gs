@@ -54,6 +54,16 @@ const ClaudeQueue = (function () {
     return context ? JSON.stringify(context) : '';
   }
 
+  // Values from column A, or null if the sheet no longer reaches that far: rows
+  // can be archived between two reads, and getRange throws outside the grid.
+  function readOrNull_(sh, row, numRows, numColumns) {
+    try {
+      return sh.getRange(row, 1, numRows, numColumns).getValues();
+    } catch (e) {
+      return null;
+    }
+  }
+
   // Row number of the job with this id, or 0. Reads column A only, so the
   // multi-KB prompt and response cells of other rows are never loaded.
   // flush() first is required: Apps Script caches sheet reads for the whole
@@ -62,7 +72,7 @@ const ClaudeQueue = (function () {
   // flush never saw the result; with flush it appeared on the next read.
   function findRow_(sh, id) {
     SpreadsheetApp.flush();
-    const ids = sh.getRange(1, 1, Math.max(sh.getLastRow(), 1), 1).getValues();
+    const ids = readOrNull_(sh, 1, Math.max(sh.getLastRow(), 1), 1) || sh.getDataRange().getValues();
     for (let i = ids.length - 1; i >= 1; i--) {
       if (String(ids[i][0]) === String(id)) return i + 1;
     }
@@ -73,8 +83,8 @@ const ClaudeQueue = (function () {
   function readRow_(sh, id) {
     const row = findRow_(sh, id);
     if (!row) return null;
-    const values = sh.getRange(row, 1, 1, COLUMN_COUNT).getValues()[0];
-    if (String(values[0]) === String(id)) return { row: row, values: values };
+    const read = readOrNull_(sh, row, 1, COLUMN_COUNT);
+    if (read && String(read[0][0]) === String(id)) return { row: row, values: read[0] };
     // Rows moved between the two reads (archiving). One full read is a single
     // snapshot, so a job that is there is never reported missing.
     SpreadsheetApp.flush();

@@ -94,6 +94,27 @@ test('status still finds a row that moved between finding and reading it', () =>
   assert.equal(queue.status(id).row, 2);
 });
 
+// The real getRange throws outside the grid, which shrinks when rows are archived and it has no spare rows.
+function outsideGridThrows(sheet, rows, beforeRead) {
+  const getRange = sheet.getRange;
+  sheet.getRange = (r, c, nr = 1, nc = 1) => {
+    beforeRead(nc);
+    if (r + nr - 1 > rows.length) throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
+    return getRange(r, c, nr, nc);
+  };
+}
+
+for (const [when, columns] of [['before its row is read', 12], ['before column A is read', 1]]) {
+  test(`status does not throw when rows are archived ${when}`, () => {
+    const { queue, rows, sheet } = load();
+    queue.submit('old');
+    queue.submit('older');
+    const id = queue.submit('mine');
+    outsideGridThrows(sheet, rows, (nc) => { if (nc === columns && rows.length === 4) rows.splice(1, 2); });
+    assert.equal(queue.status(id).row, 2);
+  });
+}
+
 test('status sees a result written after an earlier check in the same execution', () => {
   const { queue, rows } = load();
   const id = queue.submit('hi');
