@@ -22,6 +22,11 @@ fs.writeFileSync(
     '  process.stdout.write(JSON.stringify({ cwd: process.cwd() }));\n' +
     '  return;\n' +
     '}\n' +
+    "if (process.argv[2] === 'banner') {\n" +
+    "  process.stderr.write('Using keyring backend: keyring\\n' + (process.argv[3] ? 'error[auth]: ' + process.argv[3] + '\\n' : ''));\n" +
+    '  process.exitCode = 2;\n' +
+    '  return;\n' +
+    '}\n' +
     "if (process.argv[2] === 'bad') {\n" +
     "  process.stdout.write(JSON.stringify({ error: { code: 400, message: 'no' } }));\n" +
     "  process.stderr.write('error[api]: no');\n" +
@@ -66,4 +71,10 @@ test('a caller holding the children set can kill the whole group', async () => {
   assert.equal(children.size, 0);
   await new Promise((r) => setTimeout(r, 900));
   assert.equal(fs.existsSync(marker), false);
+});
+
+test('the keyring banner is not the error', async () => {
+  await assert.rejects(runGws(['banner', 'No credentials provided']),
+    { message: 'error[auth]: No credentials provided' });
+  await assert.rejects(runGws(['banner']), { message: 'gws exited 2' });
 });

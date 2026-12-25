@@ -2,6 +2,7 @@
 
 if (require.main === module) require('dotenv').config();
 const os = require('os');
+const path = require('path');
 const gws = require('./gws');
 const localModel = require('./localModel');
 const { createEngine } = require('./engine');
@@ -10,6 +11,7 @@ const { fetchImage: fetchDriveImage } = require('./image');
 const guard = require('./guard');
 const toolsets = require('./toolsets');
 const lock = require('./lock');
+const { rotateLog } = require('./logRotate');
 const { runArchive } = require('./archive');
 
 // Column layout (0-indexed reads, A1-letters for writes):
@@ -641,6 +643,18 @@ function main() {
     process.exit(0);
   }
   lock.takeLock();
+
+  const logFile = process.env.LOG_FILE || path.join(__dirname, 'worker.log');
+  const logMaxBytes = intEnv('LOG_MAX_MB', 5) * 1024 * 1024;
+  const rotate = () => {
+    try {
+      if (rotateLog(logFile, logMaxBytes)) log('log rotated');
+    } catch (err) {
+      log('log rotation failed:', err.message || err);
+    }
+  };
+  rotate();
+  setInterval(rotate, 60 * 60 * 1000).unref();
 
   // The local server and `claude -p` back each other up; each direction is
   // separately switchable, and a row can opt out with noLocalFallback.
